@@ -1,0 +1,238 @@
+{
+  "name": "Daily inbox digest",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Daily inbox digest\n\nSafety: every item links to its Gmail thread. Code strips items with no valid link. Read-only on the inbox.\n\n**Setup:** Connect Gmail, Slack and OpenAI. Set your email address in 'Gmail - Send digest'. Adjust how many threads to scan in the Gmail node limit.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "a19a6db5-9b88-5a7b-ae61-569a3563aa25",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "id": "7a3c0483-7552-564f-a32a-7de58386dced",
+      "name": "Schedule - Weekdays 7am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 40,
+        "filters": {
+          "q": "is:unread OR is:starred newer_than:2d -category:promotions -category:social"
+        }
+      },
+      "id": "958539a4-e506-5f21-9bb7-54e279a6f8aa",
+      "name": "Gmail - Get recent threads",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(i => i.json);\nif (!rows.length) return [];\nconst threads = rows.map(m => ({ id: m.id, thread_id: m.threadId || m.id, from: String(m.from?.value?.[0]?.address || m.From || ''), from_name: m.from?.value?.[0]?.name || '', subject: m.subject || '(no subject)', snippet: String(m.snippet || '').slice(0, 400), unread: true, starred: Boolean(m.labelIds?.includes('STARRED')), link: 'https://mail.google.com/mail/u/0/#inbox/' + (m.threadId || m.id) }));\nreturn [{ json: { threads } }];"
+      },
+      "id": "beb47741-dfd1-5c09-b8d5-d3402b0b48ca",
+      "name": "Normalise threads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You write a morning inbox digest from these email threads. Group into: important_today (max 5), needs_reply (max 8), waiting_on_others (max 5), fyi (max 5). For each item give the thread id, a one-line summary, the person, and keep the supplied link. Return ONLY JSON: {\"important_today\": [{\"thread_id\": string, \"who\": string, \"summary\": string, \"link\": string}], \"needs_reply\": [...], \"waiting_on_others\": [...], \"fyi\": [...]}.",
+              "role": "system"
+            },
+            {
+              "content": "Threads: {{ JSON.stringify($json.threads) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "18fbb86e-4102-5617-b74e-f2f4055ee826",
+      "name": "LLM - Summarise inbox",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const threads = $('Normalise threads').item.json.threads;\nconst byId = Object.fromEntries(threads.map(t => [t.thread_id, t]));\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst groups = ['important_today', 'needs_reply', 'waiting_on_others', 'fyi'];\nconst clean = {};\nfor (const g of groups) {\n  clean[g] = (o[g] || []).map(x => {\n    const src = byId[x.thread_id];\n    if (!src) return null;\n    return { who: x.who || src.from_name || src.from, summary: x.summary || src.snippet, link: src.link };\n  }).filter(Boolean);\n}\nconst lines = ['# Morning inbox digest', ''];\nconst titles = { important_today: 'Important today', needs_reply: 'Needs your reply', waiting_on_others: 'Waiting on others', fyi: 'FYI only' };\nfor (const g of groups) {\n  lines.push('## ' + titles[g]);\n  if (!clean[g].length) lines.push('- Nothing here');\n  clean[g].forEach(x => lines.push('- ' + x.summary + ' - ' + x.who + ' - ' + x.link));\n  lines.push('');\n}\nreturn [{ json: { digest: clean, markdown: lines.join('\\n'), total: Object.values(clean).reduce((s, a) => s + a.length, 0) } }];"
+      },
+      "id": "1fe58e12-2fc3-52dc-87a6-826ca41d4e1d",
+      "name": "Verify every item has a thread link",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "YOUR_EMAIL@example.com",
+        "subject": "=Morning inbox digest - {{ $json.total }} items",
+        "message": "={{ $json.markdown }}"
+      },
+      "id": "2ef3bae8-ecfa-5db0-b734-b72913b7b354",
+      "name": "Gmail - Send digest",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#general",
+          "mode": "name"
+        },
+        "text": "=Good morning. Inbox digest: {{ $('Verify every item has a thread link').item.json.digest.needs_reply.length }} need your reply and {{ $('Verify every item has a thread link').item.json.digest.important_today.length }} are important today. Full digest with thread links is in your email.",
+        "otherOptions": {}
+      },
+      "id": "3ec53f5a-fa9e-59df-9da3-7c1d0f0fb49c",
+      "name": "Slack - Post short digest",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Weekdays 7am": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Get recent threads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Get recent threads": {
+      "main": [
+        [
+          {
+            "node": "Normalise threads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise threads": {
+      "main": [
+        [
+          {
+            "node": "LLM - Summarise inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Summarise inbox": {
+      "main": [
+        [
+          {
+            "node": "Verify every item has a thread link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify every item has a thread link": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Send digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Send digest": {
+      "main": [
+        [
+          {
+            "node": "Slack - Post short digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Post short digest": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

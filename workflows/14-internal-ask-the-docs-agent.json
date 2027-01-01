@@ -1,0 +1,423 @@
+{
+  "name": "Internal ask-the-docs agent",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Internal ask-the-docs agent\n\nSafety: documents are filtered by the asker's groups before the LLM sees them. Answers without a valid source link are replaced with 'no source found'.\n\n**Setup:** Point Slack Events API to the webhook. Connect Slack, Notion, Google Sheets and OpenAI. Fill the Docs and People sheets with doc links, allowed groups and each person's groups.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "1540e309-d4b8-51bd-8f6b-2e3281a2885e",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "slack-question",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "3fe286b0-d4b5-52f5-a6c5-149e56397632",
+      "name": "Webhook - Slack Events API",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "6743d3c2-1854-5662-9448-8804841b3d4d"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nif (b.type === 'url_verification') return [{ json: { challenge: b.challenge, ignore: true } }];\nconst e = b.event || b;\nif (e.bot_id || !e.text || !e.user) return [{ json: { ignore: true } }];\nreturn [{ json: { ignore: false, question: String(e.text).replace(/<@[^>]+>/g, '').trim(), user: e.user, channel: e.channel, thread_ts: e.thread_ts || e.ts } }];"
+      },
+      "id": "a4f279ed-c4c4-55ad-acfd-bec5758ec4c9",
+      "name": "Parse Slack question",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "65e78b29-76ae-59ae-97bd-13897295dbcf",
+              "leftValue": "={{ $json.ignore }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0332f894-c44a-586c-b351-8af6bd6743de",
+      "name": "IF Real question",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "People",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "e80cc433-6d33-5f42-9b1b-545556752cf8",
+      "name": "Sheets - Read directory",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-wiki.example/v1/search",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: $(\"Parse Slack question\").item.json.question, limit: 12 }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_WIKI_SERVICE_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "f74c1c2c-12c0-5561-9d98-985c9c4a2d90",
+      "name": "HTTP - Search docs and tickets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const q = $('Parse Slack question').item.json;\nconst people = $('Sheets - Read directory').all().map(i => i.json);\nconst me = people.find(p => String(p.SlackUserID) === String(q.user)) || {};\nconst myGroups = String(me.Groups || '').split(',').map(g => g.trim().toLowerCase()).filter(Boolean);\nconst docs = ($json.results || $json.items || []);\nconst allowed = docs.filter(d => {\n  const groups = String(d.allowed_groups || '').split(',').map(g => g.trim().toLowerCase()).filter(Boolean);\n  return groups.length === 0 || groups.some(g => myGroups.includes(g));\n}).map(d => ({ title: d.title, url: d.url, snippet: String(d.snippet || d.content || '').slice(0, 1200) }));\nreturn [{ json: { ...q, my_groups: myGroups, sources: allowed.slice(0, 8) } }];"
+      },
+      "id": "383515c7-e20d-5323-a64d-e2d8f8f29727",
+      "name": "Filter docs by user permissions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "51973953-064f-51cc-b38e-2440def5be26",
+              "leftValue": "={{ $json.sources.length }}",
+              "rightValue": "0",
+              "operator": {
+                "type": "number",
+                "operation": "gt",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cb92461a-9876-582a-819d-91a146dc5c3d",
+      "name": "IF Sources allowed",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You answer internal staff questions using ONLY the supplied sources. Every sentence with a fact must cite a source URL from the list. If the sources do not answer the question, say so. Return JSON: {\"answer\": string, \"source_urls\": [string]} using only URLs in the supplied sources.",
+              "role": "system"
+            },
+            {
+              "content": "Question: {{ $json.question }}\nSources: {{ JSON.stringify($json.sources) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "606b1543-76b4-5da0-858d-91d6b3d60a72",
+      "name": "LLM - Answer with sources",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        1140,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Filter docs by user permissions').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst valid = new Set(ctx.sources.map(s => s.url));\nconst cites = (o.source_urls || []).filter(u => valid.has(u));\nconst ok = Boolean(o.answer) && cites.length > 0;\nconst text = ok ? o.answer + '\\n\\nSources: ' + cites.map(u => '<' + u + '|link>').join(', ') : 'I could not find an allowed source that answers this. Please check with the process owner or add the doc.';\nreturn [{ json: { ...ctx, answer_ok: ok, slack_reply: text } }];"
+      },
+      "id": "935ac719-7e26-5241-90cb-e192af4dc98d",
+      "name": "Require valid source links",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $json.channel }}",
+          "mode": "name"
+        },
+        "text": "={{ $json.slack_reply }}",
+        "otherOptions": {}
+      },
+      "id": "58c49260-2ed8-532c-8ddf-35c17b01ca59",
+      "name": "Slack - Reply in thread",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ text: 'No allowed source found for this question. I will not guess.' }) }}",
+        "options": {}
+      },
+      "id": "79faa30c-03ba-5fd7-92c5-4bb1b8fa0dbc",
+      "name": "Respond - No source found",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true }) }}",
+        "options": {}
+      },
+      "id": "fb5d7d53-1111-5b19-9ef8-9af9d71fa925",
+      "name": "Respond - Challenge only",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1140,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Slack Events API": {
+      "main": [
+        [
+          {
+            "node": "Parse Slack question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Slack question": {
+      "main": [
+        [
+          {
+            "node": "IF Real question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Real question": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Read directory",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - Challenge only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Read directory": {
+      "main": [
+        [
+          {
+            "node": "HTTP - Search docs and tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP - Search docs and tickets": {
+      "main": [
+        [
+          {
+            "node": "Filter docs by user permissions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter docs by user permissions": {
+      "main": [
+        [
+          {
+            "node": "IF Sources allowed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Sources allowed": {
+      "main": [
+        [
+          {
+            "node": "LLM - Answer with sources",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - No source found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Answer with sources": {
+      "main": [
+        [
+          {
+            "node": "Require valid source links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Require valid source links": {
+      "main": [
+        [
+          {
+            "node": "Slack - Reply in thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Reply in thread": {
+      "main": [
+        []
+      ]
+    },
+    "Respond - No source found": {
+      "main": [
+        []
+      ]
+    },
+    "Respond - Challenge only": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

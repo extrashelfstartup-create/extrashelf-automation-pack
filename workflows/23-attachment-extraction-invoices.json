@@ -1,0 +1,500 @@
+{
+  "name": "Attachment extraction for invoices and POs",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Attachment extraction for invoices and POs\n\nSafety: schema validation and confidence scoring run before any write. Fields under 0.8 confidence are highlighted for review.\n\n**Setup:** Connect Gmail, Google Drive, Google Sheets and OpenAI. Create a Drive folder per document type and paste their IDs in the Code node map. Send a test PDF to yourself.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "b87bf42d-ee1a-50a0-b9ba-a86632ec9575",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "filters": {
+          "labelIds": [
+            "INBOX"
+          ],
+          "q": "is:unread has:attachment filename:pdf"
+        },
+        "simple": false
+      },
+      "id": "b7297c19-cf5b-59ee-b247-8b8b47b15c72",
+      "name": "Gmail - New mail with attachment",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const e = $json;\nconst atts = (e.attachments || []).filter(a => /pdf/i.test(a.mimeType || a.contentType || '') || /\\.pdf$/i.test(a.filename || a.name || ''));\nconst out = [];\nfor (const a of atts) {\n  out.push({ json: { message_id: e.id, subject: e.subject || '', from: String(e.from?.value?.[0]?.address || '').toLowerCase(), attachment_id: a.id || a.attachmentId, filename: a.filename || a.name || 'document.pdf', mime: a.mimeType || 'application/pdf', size: a.size || 0 } });\n}\nreturn out.length ? out : [{ json: { skip: true } }];"
+      },
+      "id": "57ffc814-102b-5be9-8d9a-fce62665398a",
+      "name": "List PDF attachments",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "b7ed868a-5656-5138-9624-1125fe141a32",
+              "leftValue": "={{ $json.skip }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "223ae535-a26b-5b90-8fa6-6a745dbbc357",
+      "name": "IF PDF found",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://gmail.googleapis.com/gmail/v1/users/me/messages/{{ $json.message_id }}/attachments/{{ $json.attachment_id }}",
+        "options": {
+          "timeout": 45000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GOOGLE_OAUTH_TOKEN"
+            }
+          ]
+        }
+      },
+      "id": "6c79b21f-6c5d-5ada-8733-82a2915df106",
+      "name": "Gmail - Download attachment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('List PDF attachments').item.json;\nconst b64 = String($json.data || '').replace(/-/g, '+').replace(/_/g, '/');\nreturn [{ json: { ...meta, base64: b64 } }];"
+      },
+      "id": "ead4639d-9e9b-542f-9260-4f57cab3836c",
+      "name": "Decode attachment binary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const m = $input.item.json;\nreturn [{ json: { ...m }, binary: { data: { data: m.base64, mimeType: 'application/pdf', fileName: m.filename } } }];"
+      },
+      "id": "143d9d1a-4c19-573c-8dd1-0aa2ab9310ed",
+      "name": "Prepare file for extraction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "text",
+        "binaryPropertyName": "data",
+        "options": {}
+      },
+      "id": "bc34c700-2c19-55c3-812d-d7e6695896b4",
+      "name": "Extract text from PDF",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Extract fields from this invoice, purchase order or contract text. For every field give a confidence from 0 to 1. Do not guess: if a field is absent use null and confidence 0. Return ONLY JSON: {\"doc_type\": \"invoice\"|\"po\"|\"contract\"|\"other\", \"vendor\": {\"value\": string|null, \"confidence\": number}, \"doc_number\": {\"value\": string|null, \"confidence\": number}, \"doc_date\": {\"value\": string|null, \"confidence\": number}, \"currency\": {\"value\": string|null, \"confidence\": number}, \"subtotal\": {\"value\": number|null, \"confidence\": number}, \"tax\": {\"value\": number|null, \"confidence\": number}, \"total\": {\"value\": number|null, \"confidence\": number}, \"due_date\": {\"value\": string|null, \"confidence\": number}}.",
+              "role": "system"
+            },
+            {
+              "content": "Document text: {{ ($json.text || $json.data || JSON.stringify($json)).slice(0, 9000) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "89adec81-27cf-5995-b1a9-10f5c62ad081",
+      "name": "LLM - Extract invoice fields",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        1140,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Prepare file for extraction').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst fields = ['vendor', 'doc_number', 'doc_date', 'currency', 'subtotal', 'tax', 'total', 'due_date'];\nconst values = {}; const low = [];\nfor (const f of fields) {\n  const v = o[f] || {};\n  const val = v.value === undefined ? null : v.value;\n  const conf = Number(v.confidence) || 0;\n  values[f] = val;\n  if (val === null || conf < 0.8) low.push(f + '(' + conf.toFixed(2) + ')');\n}\nconst schemaOk = ['vendor', 'doc_number', 'total'].every(f => values[f] !== null) && typeof values.total === 'number';\nreturn [{ json: { ...meta, doc_type: o.doc_type || 'other', fields: values, low_confidence: low, schema_valid: schemaOk, needs_review: low.length > 0 || !schemaOk } }];"
+      },
+      "id": "4a9a9968-7d41-5833-8ee7-0437aefab81f",
+      "name": "Validate schema and flag low confidence",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "2fbdc0ee-d861-5e47-99b3-71d7d87426e9",
+              "leftValue": "={{ $json.schema_valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "073129d2-8ab1-585a-a7f4-bfa91d983515",
+      "name": "IF Schema valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "upload",
+        "name": "={{ $json.filename }}",
+        "driveId": {
+          "__rl": true,
+          "value": "My Drive",
+          "mode": "list"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "={{ $json.doc_type === 'invoice' ? 'FOLDER_INVOICES_ID' : ($json.doc_type === 'po' ? 'FOLDER_POS_ID' : 'FOLDER_OTHER_ID') }}",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "00441391-3b84-5b23-a10c-e6cf7d1809d6",
+      "name": "Drive - File document",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Document Tracker",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "File": "={{ $json.filename }}",
+            "Type": "={{ $json.doc_type }}",
+            "Vendor": "={{ $json.fields.vendor }}",
+            "Document no": "={{ $json.fields.doc_number }}",
+            "Date": "={{ $json.fields.doc_date }}",
+            "Currency": "={{ $json.fields.currency }}",
+            "Total": "={{ $json.fields.total }}",
+            "Due date": "={{ $json.fields.due_date }}",
+            "Low confidence fields": "={{ $json.low_confidence.length ? 'CHECK: ' + $json.low_confidence.join(', ') : 'none' }}",
+            "Needs review": "={{ $json.needs_review }}",
+            "Drive file id": "={{ $json.id || '' }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "4d18b2dc-62e5-5366-9164-3d24e4f5d4ec",
+      "name": "Sheets - Add tracker row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#finance",
+          "mode": "name"
+        },
+        "text": "=:warning: Could not validate {{ $json.filename }} (from {{ $json.from }}). Missing required fields or schema invalid. Please process by hand.",
+        "otherOptions": {}
+      },
+      "id": "82f52cd2-21fa-57f6-bf82-0e88b076cf66",
+      "name": "Slack - Flag failed extraction",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        600
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "95f75ee2-a688-5867-97fb-b309cdd5a58c",
+      "name": "No-op - Skip message",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        380,
+        600
+      ]
+    }
+  ],
+  "connections": {
+    "Gmail - New mail with attachment": {
+      "main": [
+        [
+          {
+            "node": "List PDF attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List PDF attachments": {
+      "main": [
+        [
+          {
+            "node": "IF PDF found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF PDF found": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Download attachment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No-op - Skip message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Download attachment": {
+      "main": [
+        [
+          {
+            "node": "Decode attachment binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decode attachment binary": {
+      "main": [
+        [
+          {
+            "node": "Prepare file for extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare file for extraction": {
+      "main": [
+        [
+          {
+            "node": "Extract text from PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract text from PDF": {
+      "main": [
+        [
+          {
+            "node": "LLM - Extract invoice fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Extract invoice fields": {
+      "main": [
+        [
+          {
+            "node": "Validate schema and flag low confidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate schema and flag low confidence": {
+      "main": [
+        [
+          {
+            "node": "IF Schema valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Schema valid": {
+      "main": [
+        [
+          {
+            "node": "Drive - File document",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack - Flag failed extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drive - File document": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Add tracker row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Add tracker row": {
+      "main": [
+        []
+      ]
+    },
+    "Slack - Flag failed extraction": {
+      "main": [
+        []
+      ]
+    },
+    "No-op - Skip message": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

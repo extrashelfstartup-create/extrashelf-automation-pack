@@ -1,0 +1,354 @@
+{
+  "name": "Ticket triage and routing",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Ticket triage and routing\n\nSafety: negative sentiment or high-value tickets always go to a human queue by rule. The model only suggests tags and macro.\n\n**Setup:** Connect Zendesk, Slack and OpenAI. Set your Zendesk group IDs and high-value threshold in 'Apply rules and routing'. Point a Zendesk trigger or webhook to the workflow URL.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "f108412d-366d-5260-8017-2055fad270ee",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "zendesk-ticket",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "ea267dde-43ed-502e-984a-56c4056044f5",
+      "name": "Webhook - New ticket",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "445a1f49-d21d-5d6d-ac07-4f476b07d2ca"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nconst t = b.ticket || b;\nreturn [{ json: { ticket_id: t.id || t.ticket_id, subject: t.subject || '', description: String(t.description || t.comment || '').slice(0, 4000), requester_email: String(t.requester_email || t.email || '').toLowerCase(), requester_name: t.requester_name || '', account_value: Number(t.account_value || t.ltv || 0), current_tags: t.tags || t.current_tags || [] } }];"
+      },
+      "id": "52f7af79-8335-54ec-b615-f45d532c4dfb",
+      "name": "Normalise ticket",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Analyse this support ticket. Return ONLY JSON: {\"language\": string (ISO code), \"topic\": one of billing, technical, account, shipping, returns, other, \"urgency\": one of low, medium, high, \"sentiment\": one of positive, neutral, negative, \"suggested_macro\": string, \"one_line\": string}. Base sentiment strictly on the customer's words.",
+              "role": "system"
+            },
+            {
+              "content": "Subject: {{ $json.subject }}\nMessage: {{ $json.description }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "80f5c5f7-80f9-5e55-b824-8bb5d536ffc7",
+      "name": "LLM - Detect ticket attributes",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const t = $('Normalise ticket').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst HIGH_VALUE = 2000; // account value threshold\nconst human = o.sentiment === 'negative' || t.account_value >= HIGH_VALUE;\nconst TEAM_BY_TOPIC = { billing: 'GROUP_BILLING_ID', technical: 'GROUP_TECH_ID', account: 'GROUP_ACCOUNT_ID', shipping: 'GROUP_SHIPPING_ID', returns: 'GROUP_RETURNS_ID', other: 'GROUP_GENERAL_ID' };\nconst macros = { billing: 'billing_reply_v1', technical: 'tech_troubleshoot_v1', account: 'account_help_v1', shipping: 'shipping_status_v1', returns: 'returns_policy_v1', other: 'general_ack_v1' };\nconst topic = TEAM_BY_TOPIC[o.topic] ? o.topic : 'other';\nconst reasons = [];\nif (o.sentiment === 'negative') reasons.push('negative sentiment');\nif (t.account_value >= HIGH_VALUE) reasons.push('high-value account');\nreturn [{ json: { ...t, language: o.language || 'en', topic, urgency: ['low','medium','high'].includes(o.urgency) ? o.urgency : 'medium', sentiment: o.sentiment || 'neutral', suggested_macro: o.suggested_macro || macros[topic], one_line: o.one_line || '', needs_human: human, escalation_reason: reasons.join(' and '), group_id: TEAM_BY_TOPIC[topic], macro_key: macros[topic] } }];"
+      },
+      "id": "d63ed47c-6bb4-57e0-80fd-36e90c3ff8b2",
+      "name": "Apply rules and routing",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "78908660-f7b0-519b-8593-2b402bc1fdbf",
+                    "leftValue": "={{ $json.needs_human }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "human"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "e74cff94-5e18-5553-9eb6-604d4b5f2dc0",
+                    "leftValue": "={{ $json.urgency }}",
+                    "rightValue": "high",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "urgent_auto"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "e64f4245-e2a0-590e-b599-ccd0c621e2e5",
+      "name": "Route to human or team",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://your-company.zendesk.com/api/v2/tickets/{{ $json.ticket_id }}.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ticket: { group_id: \"GROUP_SENIOR_ID\", priority: $json.urgency === \"high\" ? \"urgent\" : \"normal\", tags: [...new Set([...(($json.current_tags) || []), $json.topic, \"human-review\", $json.urgency, $json.language])], comment: { body: \"Routed to a person by rule: \" + $json.escalation_reason + \". Suggested macro: \" + $json.macro_key, public: false } } }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_ZENDESK_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "61d6fea0-7b5d-5d62-8561-095f8110431f",
+      "name": "Zendesk - Escalate to senior human queue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#support-escalations",
+          "mode": "name"
+        },
+        "text": "=:rotating_light: Ticket #{{ $json.ticket_id }} needs a person: {{ $json.escalation_reason }}. Topic: {{ $json.topic }}. Sentiment: {{ $json.sentiment }}. Suggested macro: {{ $json.macro_key }}. {{ $json.one_line }}",
+        "otherOptions": {}
+      },
+      "id": "457e43a8-48d0-5a0c-ae11-bcf0b6c51a7a",
+      "name": "Slack - Human review alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://your-company.zendesk.com/api/v2/tickets/{{ $json.ticket_id }}.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ticket: { group_id: $json.group_id, priority: $json.urgency === \"high\" ? \"high\" : \"normal\", tags: [...new Set([...(($json.current_tags) || []), $json.topic, $json.urgency, $json.language, \"macro:\" + $json.macro_key])], comment: { body: \"Suggested macro: \" + $json.macro_key + \". Summary: \" + $json.one_line, public: false } } }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_ZENDESK_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "a1141e43-9779-54f9-b443-817c13fe9f24",
+      "name": "Zendesk - Update ticket tags and group",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    }
+  ],
+  "connections": {
+    "Webhook - New ticket": {
+      "main": [
+        [
+          {
+            "node": "Normalise ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise ticket": {
+      "main": [
+        [
+          {
+            "node": "LLM - Detect ticket attributes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Detect ticket attributes": {
+      "main": [
+        [
+          {
+            "node": "Apply rules and routing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply rules and routing": {
+      "main": [
+        [
+          {
+            "node": "Route to human or team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route to human or team": {
+      "main": [
+        [
+          {
+            "node": "Zendesk - Escalate to senior human queue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Zendesk - Update ticket tags and group",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Zendesk - Update ticket tags and group",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Zendesk - Escalate to senior human queue": {
+      "main": [
+        [
+          {
+            "node": "Slack - Human review alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Human review alert": {
+      "main": [
+        []
+      ]
+    },
+    "Zendesk - Update ticket tags and group": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

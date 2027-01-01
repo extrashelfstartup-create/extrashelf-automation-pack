@@ -1,0 +1,431 @@
+{
+  "name": "Inbound form enrichment and routing",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Inbound form enrichment and routing\n\nSafety: scores under 40 go to a review sheet, never auto-rejected. The model only scores; rules do the routing.\n\n**Setup:** Connect HubSpot, Slack, Google Sheets and OpenAI. Set your ICP in the 'Score lead' prompt. Add your enrichment API key in the HTTP node header.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "def149f2-44e9-5bab-b115-14e78c5d2779",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "inbound-lead",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "36b72a92-44ca-5434-b216-46f9d7d9d80b",
+      "name": "Webhook - New form submission",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "f168a75d-f97e-5f36-bb4b-8677651a63c7"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nconst email = String(b.email || '').trim().toLowerCase();\nconst domain = email.split('@')[1] || '';\nreturn [{ json: { name: b.name || '', email, domain, company: b.company || domain, message: b.message || '', source: b.source || 'website' } }];"
+      },
+      "id": "73d9a39d-0a2a-52fc-8484-df8cf0c0a3d7",
+      "name": "Normalise form payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.companyenrich.com/v1/companies/enrich?domain={{ $json.domain }}",
+        "options": {
+          "timeout": 45000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_ENRICH_API_KEY"
+            }
+          ]
+        }
+      },
+      "id": "bb99266d-19a6-5a09-b05c-c0e9861ec0d6",
+      "name": "Enrich company from domain",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Normalise form payload').item.json;\nconst e = $json.data || $json || {};\nreturn [{ json: { ...lead, industry: e.industry || 'unknown', employees: e.employee_count || e.size || null, country: e.country || null, description: e.description || '', enriched: Boolean(e.name) } }];"
+      },
+      "id": "d935633b-ef9c-51e7-bd5e-d16dd425092f",
+      "name": "Merge enrichment with lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are a B2B lead qualifier. Score the lead 0-100 against this ideal customer profile: B2C/B2B SaaS or professional services, 10-500 employees, English-speaking markets, decision-maker or influencer. Return ONLY JSON: {\"score\": number, \"fit_reasons\": [string], \"concerns\": [string], \"next_step\": string}. Be conservative: missing data lowers the score.",
+              "role": "system"
+            },
+            {
+              "content": "Lead: {{ JSON.stringify($json) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "e2259068-e7c3-5c03-9afe-7093371d8249",
+      "name": "LLM - Score lead against ICP",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Merge enrichment with lead').item.json;\nconst raw = $json.message?.content || $json.text || $json.output || '';\nlet s = {};\ntry { s = JSON.parse(String(raw).replace(/```json|```/g, '').trim()); } catch (e) { s = { score: null, fit_reasons: [], concerns: ['Model output could not be parsed'], next_step: 'Manual review' }; }\nconst score = typeof s.score === 'number' ? Math.max(0, Math.min(100, s.score)) : null;\nreturn [{ json: { ...lead, score, fit_reasons: s.fit_reasons || [], concerns: s.concerns || [], next_step: s.next_step || '' } }];"
+      },
+      "id": "da612da9-7da4-5db8-b7c2-de04adb23f75",
+      "name": "Parse score JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "8ee48416-4815-538a-b439-011beba2c1f9",
+                    "leftValue": "={{ $json.score }}",
+                    "rightValue": "70",
+                    "operator": {
+                      "type": "number",
+                      "operation": "gte",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "hot"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "66d0722b-c9f4-5e18-8337-910f281ab780",
+                    "leftValue": "={{ $json.score }}",
+                    "rightValue": "40",
+                    "operator": {
+                      "type": "number",
+                      "operation": "gte",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "nurture"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "8e22c8f1-c8d9-506b-90d6-3a56a3b94b0c",
+      "name": "Route by score",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#sales-leads",
+          "mode": "name"
+        },
+        "text": "=:fire: Hot lead: {{ $json.name }} ({{ $json.company }}) - score {{ $json.score }}/100\nEmail: {{ $json.email }}\nWhy: {{ $json.fit_reasons.join('; ') }}\nNext step: {{ $json.next_step }}",
+        "otherOptions": {}
+      },
+      "id": "dc95b6e7-2677-5ace-b104-fee2f43b0faa",
+      "name": "Slack - Alert rep (hot lead)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "createOrUpdate",
+        "email": "={{ $json.email }}",
+        "additionalFields": {
+          "firstname": "={{ $json.name }}",
+          "company": "={{ $json.company }}",
+          "lifecyclestage": "marketingqualifiedlead",
+          "lead_score": "={{ $json.score }}"
+        }
+      },
+      "id": "d8274975-601c-5dd5-8b0e-b1707199da2d",
+      "name": "HubSpot - Create hot lead",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "createOrUpdate",
+        "email": "={{ $json.email }}",
+        "additionalFields": {
+          "firstname": "={{ $json.name }}",
+          "company": "={{ $json.company }}",
+          "lifecyclestage": "lead"
+        }
+      },
+      "id": "a6bd6f38-e501-59ef-b8ca-6939b233d6e2",
+      "name": "HubSpot - Add to nurture",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.1,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Lead Review",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Name": "={{ $json.name }}",
+            "Email": "={{ $json.email }}",
+            "Company": "={{ $json.company }}",
+            "Score": "={{ $json.score }}",
+            "Concerns": "={{ $json.concerns.join('; ') }}",
+            "Fit reasons": "={{ $json.fit_reasons.join('; ') }}",
+            "Status": "needs review"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "f2ff71cb-9533-5ab4-9676-a35873ff68e6",
+      "name": "Sheets - Add to review list",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        760,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - New form submission": {
+      "main": [
+        [
+          {
+            "node": "Normalise form payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise form payload": {
+      "main": [
+        [
+          {
+            "node": "Enrich company from domain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich company from domain": {
+      "main": [
+        [
+          {
+            "node": "Merge enrichment with lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge enrichment with lead": {
+      "main": [
+        [
+          {
+            "node": "LLM - Score lead against ICP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Score lead against ICP": {
+      "main": [
+        [
+          {
+            "node": "Parse score JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse score JSON": {
+      "main": [
+        [
+          {
+            "node": "Route by score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by score": {
+      "main": [
+        [
+          {
+            "node": "Slack - Alert rep (hot lead)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HubSpot - Add to nurture",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets - Add to review list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Alert rep (hot lead)": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Create hot lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Create hot lead": {
+      "main": [
+        []
+      ]
+    },
+    "HubSpot - Add to nurture": {
+      "main": [
+        []
+      ]
+    },
+    "Sheets - Add to review list": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

@@ -1,0 +1,529 @@
+{
+  "name": "Review response",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Review response\n\nSafety: never auto-posts on 1-3 star reviews; they go to the owner with a draft. Only 4-5 star replies are posted by rule.\n\n**Setup:** Connect Google Business Profile and Trustpilot webhooks to the workflow. Connect Slack, Gmail, Google Sheets and OpenAI. Set your Google Business Profile account and location IDs.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "5ba9e995-9198-5c19-94a2-69578959dc28",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "new-review",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "42040e28-0377-5d78-92e4-293ff245a0e7",
+      "name": "Webhook - New review",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "c83175bd-c0a0-578f-8bd3-7f53eb271ecb"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nreturn [{ json: { platform: String(b.platform || b.source || 'google').toLowerCase(), review_id: b.review_id || b.id, location_id: b.location_id || 'YOUR_LOCATION_ID', reviewer: b.reviewer || b.author || 'Customer', rating: Number(b.rating || b.stars || 0), text: String(b.text || b.comment || '').slice(0, 3000), reviewed_at: b.reviewed_at || new Date().toISOString() } }];"
+      },
+      "id": "37b56f2a-e56a-57bc-8ff8-a8c8ab774072",
+      "name": "Normalise review",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Write a short reply to this customer review for a local business. Rules: thank the reviewer by name, mention one specific detail from their review, stay calm and never argue, do not offer money or discounts, keep under 60 words. For 1-3 stars, apologise and invite them to contact the owner privately. Return plain text only.",
+              "role": "system"
+            },
+            {
+              "content": "Platform: {{ $json.platform }}\nReviewer: {{ $json.reviewer }}\nRating: {{ $json.rating }}/5\nReview: {{ $json.text }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "71c7b4d6-4240-53de-88aa-f6a6f28846fb",
+      "name": "LLM - Draft review reply",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $('Normalise review').item.json;\nconst reply = String($json.message?.content || $json.text || '').trim();\nconst autoPost = r.rating >= 4;\nreturn [{ json: { ...r, draft_reply: reply || 'Thank you for your feedback.', auto_post: autoPost, needs_owner: r.rating <= 3 } }];"
+      },
+      "id": "792fbe6b-8311-53f7-b303-d973b5d4f467",
+      "name": "Apply rating rule",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "1bb231fb-724b-5d46-802c-893a2f4fd725",
+                    "leftValue": "={{ $json.auto_post }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "auto_post"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "e68ada88-33ce-57dd-bf8c-e4a30f0634ce",
+                    "leftValue": "={{ $json.needs_owner }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "negative"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "720b27ef-577c-5605-aaa7-d4f6409d4069",
+      "name": "Route by rating and platform",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "6df8e12b-4a04-57e4-b6fa-2fe7335b2488",
+              "leftValue": "={{ $json.platform }}",
+              "rightValue": "google",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "106d9bf5-f9de-593e-bce7-5bedf7dfc7f1",
+      "name": "IF Platform Google (auto)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://mybusiness.googleapis.com/v4/accounts/YOUR_ACCOUNT_ID/locations/{{ $json.location_id }}/reviews/{{ $json.review_id }}/reply",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ comment: $json.draft_reply }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GOOGLE_BUSINESS_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "b11e9858-fbe2-5139-918a-a5b8ae6eba6c",
+      "name": "Google - Post review reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.trustpilot.com/v1/reviews/{{ $json.review_id }}/reply",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ message: $json.draft_reply }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_TRUSTPILOT_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "3fbb364a-8b3e-5659-a45f-3e49f7eea2d4",
+      "name": "Trustpilot - Post review reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Review Log",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Platform": "={{ $json.platform }}",
+            "Reviewer": "={{ $json.reviewer }}",
+            "Rating": "={{ $json.rating }}",
+            "Reply": "={{ $json.draft_reply }}",
+            "Status": "auto-posted (4-5 stars)",
+            "Review": "={{ $json.text }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "272dff71-e6f4-56a6-a75e-1150c263c512",
+      "name": "Sheets - Log auto-posted reply",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#owner",
+          "mode": "name"
+        },
+        "text": "=:warning: {{ $json.rating }}-star review on {{ $json.platform }} from {{ $json.reviewer }}. NOT auto-posted. Draft reply: {{ $json.draft_reply }} Review: {{ $json.text }}",
+        "otherOptions": {}
+      },
+      "id": "ecd5297a-6f38-562e-a450-0c1d905e2954",
+      "name": "Slack - Send negative review to owner",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "OWNER_EMAIL@example.com",
+        "subject": "=Needs your reply: {{ $('Apply rating rule').item.json.rating }}-star {{ $json.platform }} review from {{ $json.reviewer }}",
+        "message": "=A {{ $json.rating }}-star review needs your decision.\\n\\nReview: {{ $json.text }}\\n\\nDraft reply (not posted):\\n{{ $json.draft_reply }}\\n\\nPlatform: {{ $json.platform }} - Review ID: {{ $json.review_id }}"
+      },
+      "id": "8dcbd74b-5cb2-56bd-b964-54cfe23fa2e9",
+      "name": "Gmail - Send negative review to owner",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Review Log",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Platform": "={{ $json.platform }}",
+            "Reviewer": "={{ $json.reviewer }}",
+            "Rating": "={{ $json.rating }}",
+            "Reply": "={{ $json.draft_reply }}",
+            "Status": "sent to owner - not posted",
+            "Review": "={{ $json.text }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "40feec99-9162-5478-a8ab-14dddf432905",
+      "name": "Sheets - Log negative review",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - New review": {
+      "main": [
+        [
+          {
+            "node": "Normalise review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise review": {
+      "main": [
+        [
+          {
+            "node": "LLM - Draft review reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Draft review reply": {
+      "main": [
+        [
+          {
+            "node": "Apply rating rule",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply rating rule": {
+      "main": [
+        [
+          {
+            "node": "Route by rating and platform",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by rating and platform": {
+      "main": [
+        [
+          {
+            "node": "IF Platform Google (auto)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack - Send negative review to owner",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack - Send negative review to owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Platform Google (auto)": {
+      "main": [
+        [
+          {
+            "node": "Google - Post review reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Trustpilot - Post review reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google - Post review reply": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log auto-posted reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trustpilot - Post review reply": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log auto-posted reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log auto-posted reply": {
+      "main": [
+        []
+      ]
+    },
+    "Slack - Send negative review to owner": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Send negative review to owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Send negative review to owner": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log negative review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log negative review": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

@@ -1,0 +1,251 @@
+{
+  "name": "SOP writer",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## SOP writer\n\nSafety: owner signs off before publishing. The workflow writes a draft only and never publishes to the wiki.\n\n**Setup:** Connect Notion, Slack and OpenAI. Add your transcription API key. Send {media_url, title, owner, process_area} to the webhook.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "30f65c79-fe63-5205-bbef-230b54b790d2",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "recording-upload",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "03ab3688-5ac1-5eac-88cf-59ad90871869",
+      "name": "Webhook - New recording or voice note",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "558b9129-dc94-55c3-ae00-e6116f5f700a"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nreturn [{ json: { media_url: b.media_url || b.url, title: b.title || 'New process', owner: b.owner || '', process_area: b.process_area || 'General', recorded_by: b.recorded_by || '', created_at: new Date().toISOString() } }];"
+      },
+      "id": "34c95b54-aca0-53ea-9e96-58476f636c39",
+      "name": "Normalise upload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-transcriber.example/v1/transcribe",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ audio_url: $json.media_url, language: \"en\", diarize: false }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_TRANSCRIBE_API_KEY"
+            }
+          ]
+        }
+      },
+      "id": "c0c7c008-ade6-5472-b5e8-f0db59b4e50b",
+      "name": "Transcribe recording",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Turn this recording transcript into a clear numbered standard operating procedure. Use only what was said or shown. Return ONLY JSON: {\"title\": string, \"purpose\": string, \"when_to_use\": string, \"steps\": [{\"step\": number, \"action\": string, \"detail\": string, \"check\": string}], \"common_mistakes\": [string], \"owner\": string}. Keep each step one action. If something is unclear, add it to common_mistakes as 'confirm with owner'.",
+              "role": "system"
+            },
+            {
+              "content": "Recording: {{ $json.transcript || $json.text || JSON.stringify($json) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "862e2522-21d1-551e-9d6e-c6b053dcb5cf",
+      "name": "LLM - Write numbered SOP",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const u = $('Normalise upload').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst steps = (o.steps || []).map((s, i) => ({ step: i + 1, action: s.action || '', detail: s.detail || '', check: s.check || '' }));\nconst md = ['# ' + (o.title || u.title), '', '**Status: Draft - awaiting owner sign-off**', '', 'Owner: ' + (u.owner || o.owner || 'unassigned'), '', '## Purpose', o.purpose || '', '', '## When to use', o.when_to_use || '', '', '## Steps', ...steps.map(s => s.step + '. **' + s.action + '** - ' + s.detail + (s.check ? ' (Check: ' + s.check + ')' : ''))].join('\\n');\nreturn [{ json: { ...u, sop_title: o.title || u.title, sop_markdown: md, step_count: steps.length, status: 'draft - awaiting owner sign-off' } }];"
+      },
+      "id": "39f3be37-9e30-5fc5-97eb-eb16557d8a82",
+      "name": "Format SOP draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "page",
+        "operation": "create",
+        "databaseId": {
+          "__rl": true,
+          "value": "YOUR_NOTION_DATABASE_ID",
+          "mode": "id"
+        },
+        "title": "=DRAFT SOP: {{ $json.sop_title }} (awaiting sign-off)",
+        "propertiesUi": {},
+        "content": "={{ $json.sop_markdown }}"
+      },
+      "id": "d59b3760-f820-5a2f-ad18-b01d427ea4f0",
+      "name": "Notion - File SOP draft",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#operations",
+          "mode": "name"
+        },
+        "text": "=:memo: New SOP draft ready: {{ $json.sop_title }} ({{ $json.step_count }} steps). Owner: {{ $json.owner || 'unassigned' }}. Status: draft, awaiting sign-off. Please review in Notion and publish only after you approve it.",
+        "otherOptions": {}
+      },
+      "id": "9a5e92a8-dba6-5495-b1d6-267accde9f31",
+      "name": "Slack - Ask owner for sign-off",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - New recording or voice note": {
+      "main": [
+        [
+          {
+            "node": "Normalise upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise upload": {
+      "main": [
+        [
+          {
+            "node": "Transcribe recording",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe recording": {
+      "main": [
+        [
+          {
+            "node": "LLM - Write numbered SOP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Write numbered SOP": {
+      "main": [
+        [
+          {
+            "node": "Format SOP draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format SOP draft": {
+      "main": [
+        [
+          {
+            "node": "Notion - File SOP draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion - File SOP draft": {
+      "main": [
+        [
+          {
+            "node": "Slack - Ask owner for sign-off",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Ask owner for sign-off": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

@@ -1,0 +1,463 @@
+{
+  "name": "Website visitor de-anonymisation",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Website visitor de-anonymisation\n\nSafety: drafts only. Gmail draft node creates a draft; no send node exists in this workflow. A rep sends.\n\n**Setup:** Point RB2B, Clearbit Reveal or Warmly to the webhook URL. Connect Gmail, Slack, Google Sheets and OpenAI. Edit the ICP and tone in the LLM prompt.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "343cb4a4-b23a-5963-bd07-3b27f11212a0",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "visitor-webhook",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "0d5e3855-4e1a-57e7-a982-f37f6842dfa1",
+      "name": "Webhook - Visitor ID tool",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "82e1cea4-680a-546c-a1cd-07a7c07f7b80"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nconst domain = String(b.company_domain || b.domain || (b.website || '').replace(/^https?:\\/\\//, '').split('/')[0] || '').toLowerCase();\nreturn [{ json: { visitor_id: b.visitor_id || b.id || null, company: b.company_name || b.company || domain, domain, person_name: b.person_name || b.name || '', person_title: b.person_title || b.title || '', linkedin: b.linkedin_url || '', page: b.page_url || b.url || '', seen_at: b.timestamp || new Date().toISOString(), raw: b } }];"
+      },
+      "id": "fcedfdf5-b8e4-51d2-87d1-1ab191efc22c",
+      "name": "Normalise visitor data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "d139e260-785e-5cef-9499-dc1edd603894",
+              "leftValue": "={{ $json.domain }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cf2901c6-65b9-54e4-bc81-4dbeca4b83b0",
+      "name": "IF Company domain found",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.companyenrich.com/v1/companies/enrich?domain={{ $json.domain }}",
+        "options": {
+          "timeout": 45000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_ENRICH_API_KEY"
+            }
+          ]
+        }
+      },
+      "id": "f418e5dc-fac5-55bb-b69f-ac5521d95831",
+      "name": "Enrich company",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const v = $('Normalise visitor data').item.json;\nconst e = $json.data || $json || {};\nreturn [{ json: { ...v, industry: e.industry || '', employees: e.employee_count || null, description: e.description || '', hq: e.location || '' } }];"
+      },
+      "id": "ea99c7dd-70d8-535c-aac0-0391a563317c",
+      "name": "Merge visitor and enrichment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are a careful SDR assistant. Given a website visitor's company, title and page, do two things. 1) Score fit to this ICP 0-100: B2B companies, 10-500 staff, in SaaS, agencies or professional services. 2) Draft a soft, honest 70-word first-touch email. Reference the company and the page they viewed. Do not claim you know them. No fake familiarity. Return ONLY JSON: {\"fit_score\": number, \"buyer_role\": string, \"subject\": string, \"body\": string}.",
+              "role": "system"
+            },
+            {
+              "content": "Visitor data: {{ JSON.stringify($json) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "8268919c-fd61-5f32-90ea-b85912073d11",
+      "name": "LLM - Match ICP and draft first touch",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        380,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const v = $('Merge visitor and enrichment').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {};\ntry { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst score = Number(o.fit_score) || 0;\nreturn [{ json: { ...v, fit_score: score, buyer_role: o.buyer_role || '', draft_subject: o.subject || '', draft_body: o.body || '', draft_only: true } }];"
+      },
+      "id": "a1e80bce-a491-5129-aa08-d03509f2e7ab",
+      "name": "Parse match and draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "30d3f425-ea2c-5f35-a322-d5c67efb523a",
+                    "leftValue": "={{ $json.fit_score }}",
+                    "rightValue": "60",
+                    "operator": {
+                      "type": "number",
+                      "operation": "gte",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "good_fit"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "41968240-6937-5fc4-91e6-a987a963d08f",
+      "name": "Route by fit score",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "={{ $json.draft_subject }}",
+        "message": "={{ $json.draft_body }}",
+        "options": {
+          "sendTo": "={{ $json.person_email || '' }}"
+        }
+      },
+      "id": "9fc13b44-1ec6-5f47-b4ce-8153aeaacfe6",
+      "name": "Gmail - Create draft (rep sends)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#sales-outbound",
+          "mode": "name"
+        },
+        "text": "=:eyes: Draft ready to review (not sent): {{ $json.company }} - fit {{ $json.fit_score }}/100.\nLikely buyer: {{ $json.buyer_role }}. Viewed: {{ $json.page }}\nOpen Gmail Drafts, check the text, then send.",
+        "otherOptions": {}
+      },
+      "id": "f810c848-511f-525e-b528-608143169d2e",
+      "name": "Slack - Ask rep to review",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Visitor Log",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Company": "={{ $json.company }}",
+            "Domain": "={{ $json.domain }}",
+            "Fit score": "={{ $json.fit_score }}",
+            "Page": "={{ $json.page }}",
+            "Seen at": "={{ $json.seen_at }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "6c6cb390-5d5e-577e-8573-5731442ec6f3",
+      "name": "Sheets - Log low-fit visitor",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Visitor Log",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Company": "={{ $json.company }}",
+            "Domain": "={{ $json.domain }}",
+            "Fit score": "unknown",
+            "Page": "={{ $json.page }}",
+            "Seen at": "={{ $json.seen_at }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "307a409f-054c-5736-9b1a-d85f58a8902b",
+      "name": "Sheets - Log unmatched visitor",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Visitor ID tool": {
+      "main": [
+        [
+          {
+            "node": "Normalise visitor data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise visitor data": {
+      "main": [
+        [
+          {
+            "node": "IF Company domain found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Company domain found": {
+      "main": [
+        [
+          {
+            "node": "Enrich company",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets - Log unmatched visitor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich company": {
+      "main": [
+        [
+          {
+            "node": "Merge visitor and enrichment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge visitor and enrichment": {
+      "main": [
+        [
+          {
+            "node": "LLM - Match ICP and draft first touch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Match ICP and draft first touch": {
+      "main": [
+        [
+          {
+            "node": "Parse match and draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse match and draft": {
+      "main": [
+        [
+          {
+            "node": "Route by fit score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by fit score": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Create draft (rep sends)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets - Log low-fit visitor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Create draft (rep sends)": {
+      "main": [
+        [
+          {
+            "node": "Slack - Ask rep to review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Ask rep to review": {
+      "main": [
+        []
+      ]
+    },
+    "Sheets - Log low-fit visitor": {
+      "main": [
+        []
+      ]
+    },
+    "Sheets - Log unmatched visitor": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

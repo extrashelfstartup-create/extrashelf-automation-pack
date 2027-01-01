@@ -1,0 +1,304 @@
+{
+  "name": "Monthly close summary",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Monthly close summary\n\nSafety: numbers come from the ledger only. Code calculates every movement; the model only explains and never calculates.\n\n**Setup:** Connect Xero, Gmail, Slack, Google Sheets and OpenAI. Put your budget lines in a Budget sheet. Set the Xero tenant ID and the finance email in the nodes.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "cf0da7f0-ce7c-549d-b563-8efbf6855864",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 4,
+              "triggerAtDay": 1,
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "1cd40f73-2d46-54b8-b681-1511f85f280d",
+      "name": "Schedule - Month end",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.xero.com/api.xro/2.0/Reports/ProfitAndLoss",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fromDate",
+              "value": "={{(new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1)).toISOString().slice(0,10)}}"
+            },
+            {
+              "name": "toDate",
+              "value": "={{(new Date(new Date().getFullYear(), new Date().getMonth(), 0)).toISOString().slice(0,10)}}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_XERO_TOKEN"
+            },
+            {
+              "name": "Xero-tenant-id",
+              "value": "YOUR_TENANT_ID"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "a8c5b228-8f4f-501d-b8a5-a5a9e19b8dfb",
+      "name": "Xero - Get profit and loss",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_BUDGET_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Budget",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "4845e786-1f87-587f-b433-961230fbde41",
+      "name": "Sheets - Read budget and last month",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const report = $('Xero - Get profit and loss').item.json.Reports?.[0]?.Rows || [];\nconst budgetRows = $('Sheets - Read budget and last month').all().map(i => i.json);\nconst actual = {};\nreport.forEach(row => (row.Cells || row.Rows || []).forEach(r => { const cells = r.Cells || []; if (cells.length >= 2 && cells[0]?.Value) actual[cells[0].Value] = Number(String(cells[1].Value).replace(/[^0-9.-]/g, '')) || 0; }));\nconst budget = {}; const lastMonth = {};\nbudgetRows.forEach(b => { if (b.Line) { budget[b.Line] = Number(b.Budget) || 0; lastMonth[b.Line] = Number(b.LastMonth) || 0; } });\nconst lines = Object.keys(actual).map(line => ({ line, actual: Math.round(actual[line] * 100) / 100, budget: budget[line] ?? null, last_month: lastMonth[line] ?? null, vs_budget: budget[line] !== undefined ? Math.round((actual[line] - budget[line]) * 100) / 100 : null, vs_last_month: lastMonth[line] !== undefined ? Math.round((actual[line] - lastMonth[line]) * 100) / 100 : null }));\nconst ranked = lines.filter(l => l.line && !/total/i.test(l.line)).map(l => ({ ...l, movement: Math.max(Math.abs(l.vs_budget || 0), Math.abs(l.vs_last_month || 0)) })).sort((a, b) => b.movement - a.movement).slice(0, 3);\nreturn [{ json: { lines, biggest_movements: ranked, period: new Date().toISOString().slice(0, 7) } }];"
+      },
+      "id": "013daafa-b356-52e5-b894-de07305270a4",
+      "name": "Calculate three biggest movements",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You explain monthly P&L movements to a small business owner. Explain ONLY the three movements supplied, using ONLY their numbers. Do not calculate anything new, do not guess causes, and if the cause is unknown say the numbers show the movement but not the reason. Return ONLY JSON: {\"explanations\": [string, string, string]}.",
+              "role": "system"
+            },
+            {
+              "content": "Biggest movements: {{ JSON.stringify($json.biggest_movements) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "72082079-2c8b-55fa-931a-5556e73b649a",
+      "name": "LLM - Explain the three biggest movements",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $('Calculate three biggest movements').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst allowed = new Set();\n(data.lines || []).forEach(l => Object.values(l).forEach(v => { if (typeof v === 'number') allowed.add(String(Math.abs(v))); if (v !== null && v !== undefined && typeof v !== 'number') allowed.add(String(v)); }));\nconst explanations = (o.explanations || []).slice(0, 3).filter(t => {\n  const nums = String(t).match(/-?\\d+(\\.\\d+)?/g) || [];\n  return nums.every(n => allowed.has(String(Math.abs(Number(n)))));\n});\nconst lines = ['# Monthly close summary - ' + data.period, '', '## The three biggest movements'];\n(data.biggest_movements || []).forEach((m, i) => lines.push((i + 1) + '. ' + m.line + ': actual ' + m.actual + ', budget ' + (m.budget ?? 'n/a') + ', vs budget ' + (m.vs_budget ?? 'n/a') + ', last month ' + (m.last_month ?? 'n/a') + ', vs last month ' + (m.vs_last_month ?? 'n/a') + '. ' + (explanations[i] || '')));\nlines.push('', '## Full P&L lines from the ledger');\n(data.lines || []).forEach(l => lines.push('- ' + l.line + ': ' + l.actual));\nreturn [{ json: { ...data, explanations, markdown: lines.join('\\n') } }];"
+      },
+      "id": "29d8147f-e46f-5764-bd3f-281ef739a6bb",
+      "name": "Verify explanations and build summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "FINANCE_EMAIL@example.com",
+        "subject": "=Monthly close summary - {{ $json.period }}",
+        "message": "={{ $json.markdown }}"
+      },
+      "id": "39d90303-3504-554e-a4e5-c58780659902",
+      "name": "Gmail - Send monthly close summary",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#finance",
+          "mode": "name"
+        },
+        "text": "=Monthly close summary for {{ $json.period }} is ready. Code calculated the three biggest movements from the ledger; the email has the numbers and plain-English notes. {{ $json.biggest_movements.map(m => m.line + ' ' + (m.vs_budget ?? m.vs_last_month)).join(', ') }}",
+        "otherOptions": {}
+      },
+      "id": "873baf48-f85f-53cd-8a06-7bf1cb363775",
+      "name": "Slack - Post close summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Month end": {
+      "main": [
+        [
+          {
+            "node": "Xero - Get profit and loss",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Xero - Get profit and loss": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Read budget and last month",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Read budget and last month": {
+      "main": [
+        [
+          {
+            "node": "Calculate three biggest movements",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate three biggest movements": {
+      "main": [
+        [
+          {
+            "node": "LLM - Explain the three biggest movements",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Explain the three biggest movements": {
+      "main": [
+        [
+          {
+            "node": "Verify explanations and build summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify explanations and build summary": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Send monthly close summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Send monthly close summary": {
+      "main": [
+        [
+          {
+            "node": "Slack - Post close summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Post close summary": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

@@ -1,0 +1,381 @@
+{
+  "name": "Client onboarding",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Client onboarding\n\nSafety: an idempotency key stops duplicate runs. The same contract or invoice event creates nothing twice.\n\n**Setup:** Connect Slack, Gmail, Notion, Google Calendar and Google Sheets. Add Google Drive credentials in the HTTP node. Send {event:'contract_signed' or 'invoice_paid', client_id, client_name, contact_email, contact_name, contract_id} to the webhook.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "a3905fce-377a-546b-8b4d-e99ba7ff34ed",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "onboarding-event",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "f9b8d8bb-529e-5121-8dde-b748530cca2a",
+      "name": "Webhook - Contract signed or invoice paid",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "32d36f33-1fa6-50ce-a7ce-fe5bfff44cad"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nconst event = String(b.event || '').toLowerCase();\nif (!['contract_signed', 'invoice_paid'].includes(event)) return [];\nconst key = String(b.client_id || b.contact_email || '') + '|' + String(b.contract_id || b.invoice_id || event);\nconst store = $getWorkflowStaticData('global');\nstore.done = store.done || {};\nconst firstTime = !store.done[key];\nreturn [{ json: { event, client_id: b.client_id, client_name: b.client_name || b.company || 'Client', contact_email: String(b.contact_email || b.email || '').toLowerCase(), contact_name: b.contact_name || '', contract_id: b.contract_id || b.invoice_id || '', idempotency_key: key, first_time: firstTime } }];"
+      },
+      "id": "2f3102b5-6522-55a8-9e21-5a979737fa7b",
+      "name": "Check idempotency key",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "2aabfc11-9b79-5403-8f9f-c385dbbbe5e1",
+              "leftValue": "={{ $json.first_time }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0d26b9a7-9991-5990-afa2-fd1f9be6ea13",
+      "name": "IF First time seen",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $json.client_name + \" - Client Folder\", mimeType: \"application/vnd.google-apps.folder\" }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GOOGLE_OAUTH_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "2f5b9793-968e-5e5b-856b-33100cdea2a0",
+      "name": "HTTP - Create Drive folders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#new-client",
+          "mode": "name"
+        },
+        "text": "=New client onboarded: {{ $json.client_name }}. Folder created. Please create or invite the team to the client channel for {{ $json.client_name }}. Contact: {{ $json.contact_email }}",
+        "otherOptions": {}
+      },
+      "id": "700662c4-a1e1-5045-b1f0-29432091d3d5",
+      "name": "Slack - Create client channel",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "page",
+        "operation": "create",
+        "databaseId": {
+          "__rl": true,
+          "value": "YOUR_NOTION_DATABASE_ID",
+          "mode": "id"
+        },
+        "title": "={{ $json.client_name }} - Onboarding",
+        "propertiesUi": {},
+        "content": "=Client: {{ $json.client_name }}\\nContact: {{ $json.contact_name }} ({{ $json.contact_email }})\\nEvent: {{ $json.event }}\\n\\nOnboarding tasks:\\n- [ ] Send welcome email and intake form\\n- [ ] Book kickoff call\\n- [ ] Collect access and assets\\n- [ ] Confirm scope and timeline\\n- [ ] Set up reporting"
+      },
+      "id": "9dc13c80-269b-5a87-bd87-4b5bc3b330c7",
+      "name": "Notion - Create project board",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json.contact_email }}",
+        "subject": "=Welcome to {{ $json.client_name }} onboarding",
+        "message": "=Hi {{ $json.contact_name || 'there' }},\\n\\nWelcome! We are glad to work with you. Please fill in this short intake form: https://your-site.example/intake\\n\\nNext step: book your kickoff call here: https://calendly.com/YOUR-LINK\\n\\nBest regards,\\nThe team"
+      },
+      "id": "8b315ae8-70ac-59df-a293-1b91fb2e12a2",
+      "name": "Gmail - Send welcome and intake form",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json.contact_email }}",
+        "subject": "=Book your kickoff call",
+        "message": "=Hi {{ $json.contact_name || 'there' }},\\n\\nPick a kickoff time that suits you: https://calendly.com/YOUR-LINK\\n\\nTalk soon!"
+      },
+      "id": "7fb19d8a-34fb-5cde-80ea-c934e314c926",
+      "name": "Gmail - Send kickoff booking link",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const c = $('Check idempotency key').item.json;\nconst store = $getWorkflowStaticData('global');\nstore.done = store.done || {};\nstore.done[c.idempotency_key] = { at: new Date().toISOString(), client: c.client_name };\nreturn [{ json: { ...c, onboarding_status: 'done' } }];"
+      },
+      "id": "43cfee70-13b0-5b80-93d7-77ceb9a384c3",
+      "name": "Mark onboarding done",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Onboarding Log",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Client": "={{ $json.client_name }}",
+            "Contact": "={{ $json.contact_email }}",
+            "Event": "={{ $json.event }}",
+            "Idempotency key": "={{ $json.idempotency_key }}",
+            "Status": "done",
+            "Date": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "b229041e-ce10-5b1d-aa37-54f99f5bf166",
+      "name": "Sheets - Log onboarding",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "da82ab41-d07c-51b5-b19b-1a1148e30db3",
+      "name": "No-op - Already onboarded",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        760,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Contract signed or invoice paid": {
+      "main": [
+        [
+          {
+            "node": "Check idempotency key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check idempotency key": {
+      "main": [
+        [
+          {
+            "node": "IF First time seen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF First time seen": {
+      "main": [
+        [
+          {
+            "node": "HTTP - Create Drive folders",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No-op - Already onboarded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP - Create Drive folders": {
+      "main": [
+        [
+          {
+            "node": "Slack - Create client channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Create client channel": {
+      "main": [
+        [
+          {
+            "node": "Notion - Create project board",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion - Create project board": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Send welcome and intake form",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Send welcome and intake form": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Send kickoff booking link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Send kickoff booking link": {
+      "main": [
+        [
+          {
+            "node": "Mark onboarding done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark onboarding done": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log onboarding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log onboarding": {
+      "main": [
+        []
+      ]
+    },
+    "No-op - Already onboarded": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

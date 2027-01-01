@@ -1,0 +1,342 @@
+{
+  "name": "Anomaly alerts",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Anomaly alerts\n\nSafety: tune thresholds for two weeks first. Every check is logged with the numbers so you can adjust the normal range.\n\n**Setup:** Connect Slack, Google Sheets, OpenAI, Shopify and Stripe. Set observe_only=true for the first two weeks in 'Compare with baseline'. Adjust the deviation threshold there too.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "32e05ced-3179-53f1-a516-cd3080e8265f",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "680562ed-0336-5f47-b890-9f287b40ef32",
+      "name": "Schedule - Hourly",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.your-product.example/v1/metrics/hourly",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "metrics",
+              "value": "orders,signups,error_rate"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_PRODUCT_API_KEY"
+            }
+          ]
+        }
+      },
+      "id": "5287e1be-8d65-52a0-9848-248158a4a386",
+      "name": "Pull orders and signups",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const store = $getWorkflowStaticData('global');\nstore.baseline = store.baseline || {};\nconst OBSERVE_ONLY = true; // set false after two weeks of tuning\nconst SIGMA = 2.5;\nconst PCT = 0.4;\nconst m = $json.metrics || $json || {};\nconst alerts = [];\nfor (const key of ['orders', 'signups', 'error_rate']) {\n  const val = Number(m[key]);\n  if (!Number.isFinite(val)) continue;\n  const hist = store.baseline[key] || [];\n  const n = hist.length;\n  const mean = n ? hist.reduce((a, b) => a + b, 0) / n : val;\n  const sd = n > 1 ? Math.sqrt(hist.reduce((a, b) => a + (b - mean) ** 2, 0) / n) : 0;\n  const low = mean - Math.max(SIGMA * sd, mean * PCT);\n  const high = mean + Math.max(SIGMA * sd, mean * PCT);\n  const out = n >= 24 && (val > high || val < low);\n  if (out) alerts.push({ metric: key, value: val, normal_low: Math.round(low * 100) / 100, normal_high: Math.round(high * 100) / 100, mean: Math.round(mean * 100) / 100, direction: val > high ? 'high' : 'low' });\n  hist.push(val);\n  store.baseline[key] = hist.slice(-336);\n}\nreturn [{ json: { observed_at: new Date().toISOString(), metrics: m, alerts, observe_only: OBSERVE_ONLY } }];"
+      },
+      "id": "7bc6d4f6-cb2a-5d4b-bfd1-ab9844dbefdd",
+      "name": "Compare with baseline",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Anomaly Checks",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Time": "={{ $json.observed_at }}",
+            "Orders": "={{ $json.metrics.orders }}",
+            "Signups": "={{ $json.metrics.signups }}",
+            "Error rate": "={{ $json.metrics.error_rate }}",
+            "Alerts": "={{ $json.alerts.map(a => a.metric + ' ' + a.direction + ' (' + a.value + ' vs ' + a.normal_low + '-' + a.normal_high + ')').join('; ') || 'none' }}",
+            "Observe only": "={{ $json.observe_only }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "3235a6e8-44d7-5851-8bcc-4215d4640ffd",
+      "name": "Sheets - Log every check",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "44113e8e-de2d-5bcb-862e-0caa6a481fb2",
+              "leftValue": "={{ $json.alerts.length }}",
+              "rightValue": "0",
+              "operator": {
+                "type": "number",
+                "operation": "gt",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "70e0f0e5-705a-5a7b-be8e-39cf69d45d5f",
+      "name": "IF Anomaly detected",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You help an on-call engineer. Given the metrics that are outside their normal range and the other current metrics, suggest one or two likely causes based only on these numbers. Do not state a cause as certain. Return plain text, max 40 words, beginning with 'Likely cause:'.",
+              "role": "system"
+            },
+            {
+              "content": "Alerts: {{ JSON.stringify($json.alerts) }}\\nAll metrics now: {{ JSON.stringify($json.metrics) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "96eec70d-0ab1-57fb-9ee8-51e5d445d2b5",
+      "name": "LLM - Suggest likely cause",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        380,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Compare with baseline').item.json;\nconst cause = String($json.message?.content || $json.text || '').trim();\nconst lines = ctx.alerts.map(a => a.metric + ' is ' + a.direction + ': ' + a.value + ' (normal ' + a.normal_low + ' to ' + a.normal_high + ')');\nreturn [{ json: { ...ctx, cause, alert_text: (ctx.observe_only ? '[OBSERVE ONLY] ' : '') + lines.join('; ') + '. ' + cause } }];"
+      },
+      "id": "4b8af174-82b8-52bf-ba68-393bedf01a51",
+      "name": "Build alert message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#alerts",
+          "mode": "name"
+        },
+        "text": "={{ $json.alert_text }}",
+        "otherOptions": {}
+      },
+      "id": "372e4a24-88f8-57a1-8ae7-60c1ecae55ab",
+      "name": "Slack - Alert with likely cause",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "2426c67f-d94b-535d-9582-db371360b832",
+      "name": "No-op - All normal",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Hourly": {
+      "main": [
+        [
+          {
+            "node": "Pull orders and signups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pull orders and signups": {
+      "main": [
+        [
+          {
+            "node": "Compare with baseline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compare with baseline": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log every check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log every check": {
+      "main": [
+        [
+          {
+            "node": "IF Anomaly detected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Anomaly detected": {
+      "main": [
+        [
+          {
+            "node": "LLM - Suggest likely cause",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No-op - All normal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Suggest likely cause": {
+      "main": [
+        [
+          {
+            "node": "Build alert message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build alert message": {
+      "main": [
+        [
+          {
+            "node": "Slack - Alert with likely cause",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Alert with likely cause": {
+      "main": [
+        []
+      ]
+    },
+    "No-op - All normal": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

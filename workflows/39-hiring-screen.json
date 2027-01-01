@@ -1,0 +1,447 @@
+{
+  "name": "Hiring screen",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Hiring screen\n\nSafety: the workflow never rejects anyone; a human decides. Scoring uses job-related must-haves only and protected attributes are stripped.\n\n**Setup:** Connect Gmail, Google Calendar, Google Sheets, Slack and OpenAI. Set the must-have list and shortlist threshold in 'Score against must-haves'. Create a hiring label in Gmail.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "ea81dbec-d916-564d-a8b4-fa68bc41ca56",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "filters": {
+          "labelIds": [
+            "Label_HIRING_ID"
+          ],
+          "q": "label:hiring has:attachment (filename:pdf OR filename:docx)"
+        },
+        "simple": false
+      },
+      "id": "999f1afe-275c-55c8-b488-601cbf87da25",
+      "name": "Gmail - New CV email",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const e = $json;\nconst atts = (e.attachments || []).filter(a => /pdf|word|docx/i.test(a.mimeType || a.contentType || '') || /\\.(pdf|docx?)$/i.test(a.filename || a.name || ''));\nreturn atts.map(a => ({ json: { message_id: e.id, subject: e.subject || '', candidate_email: String(e.from?.value?.[0]?.address || '').toLowerCase(), candidate_name: e.from?.value?.[0]?.name || '', attachment_id: a.id || a.attachmentId, filename: a.filename || a.name || 'cv.pdf' } }));"
+      },
+      "id": "952d9e56-d83c-5f04-8c30-d2c33d325967",
+      "name": "List CV attachments",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://gmail.googleapis.com/gmail/v1/users/me/messages/{{ $json.message_id }}/attachments/{{ $json.attachment_id }}",
+        "options": {
+          "timeout": 45000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GOOGLE_OAUTH_TOKEN"
+            }
+          ]
+        }
+      },
+      "id": "7e13b9ab-a27c-5cb0-8e77-c4fd7a731f3e",
+      "name": "Gmail - Download CV",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('List CV attachments').item.json;\nconst b64 = String($json.data || '').replace(/-/g, '+').replace(/_/g, '/');\nreturn [{ json: meta }, { json: meta, binary: { data: { data: b64, mimeType: 'application/pdf', fileName: meta.filename } } }];"
+      },
+      "id": "c2d308dd-e48d-5b8a-9260-0c9210e47fc7",
+      "name": "Decode CV to binary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "text",
+        "binaryPropertyName": "data",
+        "options": {}
+      },
+      "id": "e2a26a06-c283-5397-b96b-921fdd6ef45d",
+      "name": "Extract CV text",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You extract job-related facts from a CV for a hiring manager. Must-haves: 2+ years in a similar role, hands-on experience with the tools listed in the job ad, and a clear example of owning a project end to end. Return ONLY JSON: {\"relevant_experience_years\": number or null, \"skills\": [string], \"must_have_evidence\": [{\"must_have\": string, \"evidence\": string, \"met\": boolean}], \"summary\": string, \"gaps\": [string]}. Ignore and never report age, gender, nationality, marital status, religion, ethnicity, health, or photos.",
+              "role": "system"
+            },
+            {
+              "content": "CV text: {{ ($json.text || $json.data || JSON.stringify($json)).slice(0, 9000) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "cb3b3c82-aef1-5b82-bc2d-59f0e125f510",
+      "name": "LLM - Parse CV against must-haves",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        380,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const cv = $('List CV attachments').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst protectedPatterns = [/\\b(age|aged|years old|born)\\b/i, /\\b(male|female|gender|married|single|pregnan\\w*)\\b/i, /\\b(nationality|citizen|visa|ethnic\\w*|race|religion)\\b/i];\nconst clean = (s) => protectedPatterns.reduce((t, rx) => t.replace(rx, '[removed]'), String(s || ''));\nconst evidence = (o.must_have_evidence || []).map(e => ({ must_have: clean(e.must_have), evidence: clean(e.evidence), met: Boolean(e.met) }));\nconst met = evidence.filter(e => e.met).length;\nconst score = evidence.length ? Math.round((met / evidence.length) * 100) : 0;\nconst SHORTLIST_THRESHOLD = 70;\nreturn [{ json: { ...cv, years: o.relevant_experience_years ?? null, skills: o.skills || [], evidence, gaps: (o.gaps || []).map(clean), summary: clean(o.summary), fit_score: score, shortlisted: score >= SHORTLIST_THRESHOLD } }];"
+      },
+      "id": "a6064749-e800-5bf3-8fe4-a88ecd19039b",
+      "name": "Bias check and score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "681be61d-2709-5773-bb6f-26021272414a",
+              "leftValue": "={{ $json.shortlisted }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b9dcceb1-f048-5e70-a4d9-05ba92783b5c",
+      "name": "IF Shortlist",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json.candidate_email }}",
+        "subject": "=Screening call for your application",
+        "message": "=Hi {{ $json.candidate_name || 'there' }},\\n\\nThank you for your application. We would like to invite you to a short screening call. Please pick a time here: https://calendly.com/YOUR-HIRING-LINK\\n\\nBest regards,\\nHiring team"
+      },
+      "id": "17533632-e941-5dfa-82fe-646da0dc7998",
+      "name": "Gmail - Invite to screening",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Candidates",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Candidate": "={{ $json.candidate_name }}",
+            "Email": "={{ $json.candidate_email }}",
+            "File": "={{ $json.filename }}",
+            "Fit score": "={{ $json.fit_score }}",
+            "Summary": "={{ $json.summary }}",
+            "Must-have evidence": "={{ $json.evidence.map(e => e.must_have + ': ' + (e.met ? 'met' : 'gap')).join('; ') }}",
+            "Status": "shortlisted - screening invite sent - human decides",
+            "Date": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "347d4163-2207-5a53-ae70-f2b15d302104",
+      "name": "Sheets - Log shortlisted candidate",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#hiring",
+          "mode": "name"
+        },
+        "text": "=Shortlist candidate for review: {{ $json.candidate_name }} (fit {{ $json.fit_score }}%). Screening invite sent. A person makes the decision. {{ $json.summary }}",
+        "otherOptions": {}
+      },
+      "id": "cf3d2ef6-0235-524e-9890-e87c18f81bb1",
+      "name": "Slack - Notify recruiter",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Candidates",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Candidate": "={{ $json.candidate_name }}",
+            "Email": "={{ $json.candidate_email }}",
+            "File": "={{ $json.filename }}",
+            "Fit score": "={{ $json.fit_score }}",
+            "Summary": "={{ $json.summary }}",
+            "Must-have evidence": "={{ $json.evidence.map(e => e.must_have + ': ' + (e.met ? 'met' : 'gap')).join('; ') }}",
+            "Status": "not shortlisted - human review",
+            "Date": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "1cc6fa5f-256c-5287-8d45-4d32bf9f98ad",
+      "name": "Sheets - Add to candidate list",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Gmail - New CV email": {
+      "main": [
+        [
+          {
+            "node": "List CV attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List CV attachments": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Download CV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Download CV": {
+      "main": [
+        [
+          {
+            "node": "Decode CV to binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decode CV to binary": {
+      "main": [
+        [
+          {
+            "node": "Extract CV text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract CV text": {
+      "main": [
+        [
+          {
+            "node": "LLM - Parse CV against must-haves",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Parse CV against must-haves": {
+      "main": [
+        [
+          {
+            "node": "Bias check and score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bias check and score": {
+      "main": [
+        [
+          {
+            "node": "IF Shortlist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Shortlist": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Invite to screening",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets - Add to candidate list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Invite to screening": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log shortlisted candidate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log shortlisted candidate": {
+      "main": [
+        [
+          {
+            "node": "Slack - Notify recruiter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Notify recruiter": {
+      "main": [
+        []
+      ]
+    },
+    "Sheets - Add to candidate list": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

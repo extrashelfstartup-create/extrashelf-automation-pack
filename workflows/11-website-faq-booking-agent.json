@@ -1,0 +1,604 @@
+{
+  "name": "Website FAQ and booking agent",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Website FAQ and booking agent\n\nSafety: answers only from the knowledge base. Low-confidence questions hand off to Slack. Bookings confirmed only when Google Calendar returns success.\n\n**Setup:** Connect your website chat widget to the webhook. Add your FAQ rows to Google Sheets (Question, Answer). Connect OpenAI, Google Calendar and Slack.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "b883491f-45d5-5d9a-b9ad-61cf88b2afe3",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "chat-message",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "ab86e890-7c9b-51a7-9ad2-87b0ed6351ec",
+      "name": "Webhook - Chat message",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "0b861a7d-5734-55d6-a6eb-656afbd86d63"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nreturn [{ json: { session_id: b.session_id || b.conversation_id || 'web', message: String(b.message || b.text || '').slice(0, 2000), name: b.name || '', email: String(b.email || '').toLowerCase(), history: b.history || [] } }];"
+      },
+      "id": "0ccd69d7-e2fb-5617-898a-a4c3564be488",
+      "name": "Normalise chat message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_KB_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "FAQ",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "a9c92e02-4ade-5145-b582-710d9af8af7d",
+      "name": "KB - Read FAQ rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const msg = $('Normalise chat message').item.json.message.toLowerCase();\nconst rows = $input.all().map(i => i.json).filter(r => r.Question && r.Answer);\nconst words = msg.split(/\\W+/).filter(w => w.length > 2);\nconst scored = rows.map(r => ({ q: r.Question, a: r.Answer, s: words.filter(w => (r.Question + ' ' + r.Answer).toLowerCase().includes(w)).length })).sort((a, b) => b.s - a.s);\nconst top = scored.filter(r => r.s > 0).slice(0, 5);\nreturn [{ json: { ...$('Normalise chat message').item.json, passages: top } }];"
+      },
+      "id": "7d4cdf74-0776-5dee-b489-6329f047cd43",
+      "name": "Select KB passages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are a website assistant. Answer ONLY from the supplied knowledge base passages. If the passages do not clearly answer the question, set grounded=false. Detect booking intent. Return ONLY JSON: {\"grounded\": boolean, \"booking_intent\": boolean, \"reply\": string, \"used\": [string]}. Never invent prices, hours or policies.",
+              "role": "system"
+            },
+            {
+              "content": "Question: {{ $json.message }}\nPassages: {{ JSON.stringify($json.passages) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "ce975473-36eb-5306-98df-3ddd5b6b44b4",
+      "name": "LLM - Grounded answer",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Select KB passages').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst hasPassages = (ctx.passages || []).length > 0;\nconst grounded = Boolean(o.grounded) && hasPassages && Boolean(o.reply);\nreturn [{ json: { ...ctx, grounded, booking_intent: Boolean(o.booking_intent) && grounded, reply: o.reply || '', used: o.used || [] } }];"
+      },
+      "id": "2419c99f-40c0-5328-97d0-867233779103",
+      "name": "Check grounding and intent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "7cd1b5c6-e502-5747-9f64-d278e1c790e5",
+                    "leftValue": "={{ $json.grounded }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "grounded"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "af432c3b-f89f-518e-8801-bfa34c769ffe",
+                    "leftValue": "={{ $json.booking_intent }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "booking"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "0f272395-c313-55fc-a04f-775e2ac7041e",
+      "name": "Route answer",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ reply: $json.reply, handoff: false }) }}",
+        "options": {}
+      },
+      "id": "0c967b81-8e77-5308-a7fc-a68395b289be",
+      "name": "Respond - Knowledge answer",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/calendar/v3/freeBusy",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ timeMin: new Date().toISOString(), timeMax: new Date(Date.now() + 5*86400000).toISOString(), items: [{ id: \"primary\" }] }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GOOGLE_OAUTH_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "365854fb-29d8-5004-86d8-7ed7ab93e260",
+      "name": "Calendar - Check availability",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Check grounding and intent').item.json;\nconst busy = (($json.calendars?.primary?.busy) || []).map(b => [new Date(b.start).getTime(), new Date(b.end).getTime()]);\nlet slot = new Date(); slot.setHours(slot.getHours() + 2, 0, 0, 0);\nfor (let i = 0; i < 80; i++) {\n  const start = slot.getTime(), end = start + 30 * 60000;\n  if (!busy.some(b => start < b[1] && end > b[0])) return [{ json: { ...ctx, slot_start: new Date(start).toISOString(), slot_end: new Date(end).toISOString() } }];\n  slot.setMinutes(slot.getMinutes() + 30);\n}\nreturn [{ json: { ...ctx, slot_start: null } }];"
+      },
+      "id": "862e80fc-5b22-53b0-a7d3-2cc051ee509f",
+      "name": "Code - Pick first free slot",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "834c8d24-8761-5a29-8dee-3d85961e547f",
+              "leftValue": "={{ $json.slot_start }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "bf3b5eb7-7f06-5f4d-8d29-a225033b5c91",
+      "name": "IF Slot available",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ summary: \"Booked via website chat - \" + ($json.name || \"Visitor\"), start: { dateTime: $json.slot_start }, end: { dateTime: $json.slot_end }, description: \"Email: \" + $json.email + \" Question: \" + $json.message }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GOOGLE_OAUTH_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "6d8a7e44-90ff-5fe8-aef1-18c137ef4e15",
+      "name": "Calendar - Book slot",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const booked = Boolean($json.id || $json.eventId);\nconst ctx = $('Code - Pick first free slot').item.json;\nreturn [{ json: { ...ctx, booked, event_id: $json.id || $json.eventId || null } }];"
+      },
+      "id": "a63c84bc-3123-517e-8d3d-4a77e432cc38",
+      "name": "Code - Verify booking response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.booked ? { reply: 'Booked for ' + $json.slot_start + '. A confirmation is on its way.', booked: true, event_id: $json.event_id } : { reply: 'I could not confirm that booking. A person will contact you shortly.', booked: false }) }}",
+        "options": {}
+      },
+      "id": "21fcfd85-95bc-554b-b44c-c57830bf7ddf",
+      "name": "Respond - Booking confirmed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        380,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ reply: 'No free slot in the next five days. A person will contact you to arrange a time.', handoff: true }) }}",
+        "options": {}
+      },
+      "id": "08dcd6a1-67ea-584b-9a1c-1a4ae29cb183",
+      "name": "Respond - No slot available",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        760,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#website-chat",
+          "mode": "name"
+        },
+        "text": "=:wave: Human needed on website chat. Session: {{ $json.session_id }} Visitor: {{ $json.name }} ({{ $json.email }}) Question: {{ $json.message }}",
+        "otherOptions": {}
+      },
+      "id": "a37ebeab-c9ff-5a4c-84f9-a46dcec2421d",
+      "name": "Slack - Human handoff",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ reply: 'Good question - I will pass this to a person who will reply shortly.', handoff: true }) }}",
+        "options": {}
+      },
+      "id": "e829ebbc-cbe8-56c0-b278-f357480634df",
+      "name": "Respond - Handoff",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        800
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Chat message": {
+      "main": [
+        [
+          {
+            "node": "Normalise chat message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise chat message": {
+      "main": [
+        [
+          {
+            "node": "KB - Read FAQ rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "KB - Read FAQ rows": {
+      "main": [
+        [
+          {
+            "node": "Select KB passages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select KB passages": {
+      "main": [
+        [
+          {
+            "node": "LLM - Grounded answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Grounded answer": {
+      "main": [
+        [
+          {
+            "node": "Check grounding and intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check grounding and intent": {
+      "main": [
+        [
+          {
+            "node": "Route answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route answer": {
+      "main": [
+        [
+          {
+            "node": "Respond - Knowledge answer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Calendar - Check availability",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack - Human handoff",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond - Knowledge answer": {
+      "main": [
+        []
+      ]
+    },
+    "Calendar - Check availability": {
+      "main": [
+        [
+          {
+            "node": "Code - Pick first free slot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Pick first free slot": {
+      "main": [
+        [
+          {
+            "node": "IF Slot available",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Slot available": {
+      "main": [
+        [
+          {
+            "node": "Calendar - Book slot",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - No slot available",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calendar - Book slot": {
+      "main": [
+        [
+          {
+            "node": "Code - Verify booking response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Verify booking response": {
+      "main": [
+        [
+          {
+            "node": "Respond - Booking confirmed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond - Booking confirmed": {
+      "main": [
+        []
+      ]
+    },
+    "Respond - No slot available": {
+      "main": [
+        []
+      ]
+    },
+    "Slack - Human handoff": {
+      "main": [
+        [
+          {
+            "node": "Respond - Handoff",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond - Handoff": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

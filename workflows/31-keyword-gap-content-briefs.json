@@ -1,0 +1,260 @@
+{
+  "name": "Keyword gap to content briefs",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Keyword gap to content briefs\n\nSafety: briefs are proposals only. Each includes the underlying keyword numbers, and a human picks which ones to write.\n\n**Setup:** Connect Notion, Slack, Google Sheets and OpenAI. Add your SEO API key (DataForSEO, Ahrefs or Semrush) in the HTTP node. Set your domain and competitor domains in 'Find keyword gaps'.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "d84197ed-9535-5986-b7c3-108566af6ca8",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 4,
+              "triggerAtDay": 1,
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "6c70754f-e62f-55db-b580-98d00beb7346",
+      "name": "Schedule - Monthly",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.dataforseo.com/v3/dataforseo_labs/google/competitors_domain/live",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ your_domain: \"your-site.com\", competitors: [\"competitor1.com\", \"competitor2.com\", \"competitor3.com\"], location_code: 2840, language_code: \"en\", limit: 500 }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic YOUR_SEO_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "8f6efe14-0ec0-51c5-b856-f9d67f3b095f",
+      "name": "Fetch own and competitor rankings",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const own = $json.own_keywords || [];\nconst comp = $json.competitor_keywords || [];\nconst ownSet = new Set(own.filter(k => (k.position || 999) <= 50).map(k => String(k.keyword).toLowerCase()));\nconst gaps = comp.filter(k => (k.competitor_position || k.position || 999) <= 20 && !ownSet.has(String(k.keyword).toLowerCase())).map(k => ({ keyword: k.keyword, volume: k.search_volume || k.volume || 0, competitor: k.competitor || '', competitor_position: k.competitor_position || k.position || null, keyword_difficulty: k.keyword_difficulty || null }));\nconst seen = new Set();\nconst unique = gaps.filter(g => { const k = g.keyword.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }).sort((a, b) => b.volume - a.volume).slice(0, 80);\nreturn unique.length ? [{ json: { gaps: unique } }] : [];"
+      },
+      "id": "c7a731ed-5fcb-51bb-b56d-1efc5d6f7f18",
+      "name": "Find keyword gaps",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are an SEO content strategist. Cluster these gap keywords by search intent. For each of the top 6 clusters write a content brief. Use only the supplied keyword data. Return ONLY JSON: {\"briefs\": [{\"working_title\": string, \"target_keyword\": string, \"secondary_keywords\": [string], \"intent\": string, \"outline\": [string], \"questions_to_answer\": [string], \"keyword_data\": [{\"keyword\": string, \"volume\": number, \"competitor_position\": number}]}]}.",
+              "role": "system"
+            },
+            {
+              "content": "Gap keywords: {{ JSON.stringify($json.gaps) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "b2402965-3de7-5619-a784-75ebf9914627",
+      "name": "LLM - Cluster by intent and write briefs",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const gaps = $('Find keyword gaps').item.json.gaps;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst byKw = Object.fromEntries(gaps.map(g => [String(g.keyword).toLowerCase(), g]));\nconst briefs = (o.briefs || []).map(b => {\n  const data = (b.keyword_data || []).map(d => { const src = byKw[String(d.keyword).toLowerCase()]; return src ? src : null; }).filter(Boolean);\n  return { ...b, keyword_data: data.length ? data : (byKw[String(b.target_keyword).toLowerCase()] ? [byKw[String(b.target_keyword).toLowerCase()]] : []), status: 'proposed - human picks' };\n}).filter(b => b.keyword_data.length > 0);\nconst md = briefs.map(b => ['## ' + b.working_title, 'Target keyword: ' + b.target_keyword + ' (' + b.intent + ')', 'Keyword data: ' + b.keyword_data.map(k => k.keyword + ' - vol ' + k.volume + ', competitor #' + k.competitor_position).join('; '), '', 'Outline:', ...(b.outline || []).map(x => '- ' + x), '', 'Questions:', ...(b.questions_to_answer || []).map(x => '- ' + x), '', 'Status: proposed - human picks'].join('\\n')).join('\\n\\n');\nreturn [{ json: { briefs, count: briefs.length, markdown: md } }];"
+      },
+      "id": "c0fda6a8-e25e-59fb-91c8-718a9ecd27b0",
+      "name": "Mark briefs for human pick",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "page",
+        "operation": "create",
+        "databaseId": {
+          "__rl": true,
+          "value": "YOUR_NOTION_DATABASE_ID",
+          "mode": "id"
+        },
+        "title": "=Keyword gap briefs - {{ $json.count }} proposals",
+        "propertiesUi": {},
+        "content": "={{ $json.markdown }}"
+      },
+      "id": "3abc41fc-5a09-5151-b553-67245298f500",
+      "name": "Notion - Save proposed briefs",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#marketing",
+          "mode": "name"
+        },
+        "text": "=Monthly keyword gap briefs are on Notion: {{ $json.count }} proposals, each with keyword numbers. A human picks which to write. Nothing is scheduled yet.",
+        "otherOptions": {}
+      },
+      "id": "3ff5b63c-c21a-5a80-9cfd-64f4fd06ffc3",
+      "name": "Slack - Ask for human picks",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Monthly": {
+      "main": [
+        [
+          {
+            "node": "Fetch own and competitor rankings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch own and competitor rankings": {
+      "main": [
+        [
+          {
+            "node": "Find keyword gaps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find keyword gaps": {
+      "main": [
+        [
+          {
+            "node": "LLM - Cluster by intent and write briefs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Cluster by intent and write briefs": {
+      "main": [
+        [
+          {
+            "node": "Mark briefs for human pick",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark briefs for human pick": {
+      "main": [
+        [
+          {
+            "node": "Notion - Save proposed briefs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion - Save proposed briefs": {
+      "main": [
+        [
+          {
+            "node": "Slack - Ask for human picks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Ask for human picks": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

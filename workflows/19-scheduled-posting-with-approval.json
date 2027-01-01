@@ -1,0 +1,510 @@
+{
+  "name": "Scheduled posting with approval",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Scheduled posting with approval\n\nSafety: nothing posts without the exact 'approved' status flag. Rows are marked posted after success to prevent repeats.\n\n**Setup:** Create a Google Sheet with columns: id, platform, text, scheduled_at, status, post_url. Connect Google Sheets, LinkedIn, X, Facebook and Slack. Add API tokens in the HTTP nodes.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "656c12f7-4804-5343-9ede-7db6d652dc1b",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "2ea9bde6-2e07-5857-b600-761c1d9f1ed1",
+      "name": "Schedule - Every 15 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Calendar",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "4a76d1a0-94d7-599e-8003-a9e722bac445",
+      "name": "Sheets - Read content calendar",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = Date.now();\nconst rows = $input.all().map(i => i.json);\nconst due = rows.filter(r => String(r.status || '').trim().toLowerCase() === 'approved' && !r.post_url && r.scheduled_at && new Date(r.scheduled_at).getTime() <= now && r.text);\nreturn due.map(r => ({ json: r }));"
+      },
+      "id": "b2073d72-c19d-5095-a121-e4a9028b10a7",
+      "name": "Select approved rows that are due",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "078bdd02-9f97-58fe-b2df-22ea181288b4",
+                    "leftValue": "={{ $json.platform }}",
+                    "rightValue": "linkedin",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "linkedin"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "6d11267e-810e-5881-a0a3-354a46e858fb",
+                    "leftValue": "={{ $json.platform }}",
+                    "rightValue": "x",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "x"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "000953a1-8593-589e-a1be-fcc536c9cc7f",
+                    "leftValue": "={{ $json.platform }}",
+                    "rightValue": "facebook",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "facebook"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "a19905c8-06ba-5bcd-a8df-8bc386e5b12f",
+      "name": "Route by platform",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.linkedin.com/v2/ugcPosts",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ author: \"urn:li:person:YOUR_PERSON_ID\", lifecycleState: \"PUBLISHED\", specificContent: { \"com.linkedin.ugc.ShareContent\": { shareCommentary: { text: $json.text }, shareMediaCategory: \"NONE\" } }, visibility: { \"com.linkedin.ugc.MemberNetworkVisibility\": \"PUBLIC\" } }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_LINKEDIN_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "508b0e03-d22e-566d-b03c-a41270a1bfeb",
+      "name": "LinkedIn - Create post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.x.com/2/tweets",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.text.slice(0, 280) }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_X_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "3883bb3e-b19f-5c79-a454-990a680e4429",
+      "name": "X - Create post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.facebook.com/v20.0/YOUR_PAGE_ID/feed",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ message: $json.text }) }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "access_token",
+              "value": "YOUR_FACEBOOK_PAGE_TOKEN"
+            }
+          ]
+        }
+      },
+      "id": "e765e2e3-55eb-5ba2-a29d-0a669ce752c6",
+      "name": "Facebook - Create post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $input.item.json;\nconst url = $json.id ? ('https://www.linkedin.com/feed/update/' + $json.id) : ($json.data?.id ? ('https://x.com/i/status/' + $json.data.id) : ($json.post_id ? ('https://facebook.com/' + $json.post_id) : 'posted'));\nreturn [{ json: { ...row, post_url: url, status: 'posted', posted_at: new Date().toISOString() } }];"
+      },
+      "id": "b874c400-d5dc-5ca9-807b-18e24bfc60b8",
+      "name": "Prepare log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Calendar",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $json.id }}",
+            "status": "posted",
+            "post_url": "={{ $json.post_url }}",
+            "posted_at": "={{ $json.posted_at }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "dc474c42-92df-5d07-ad54-a0ad8ee171a3",
+      "name": "Sheets - Log URL back",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Calendar",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $json.id }}",
+            "status": "failed"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "a0e88476-7d4d-598e-95fd-4901b34abb3c",
+      "name": "Sheets - Mark failed",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#marketing",
+          "mode": "name"
+        },
+        "text": "=A scheduled post failed for row {{ $json.id }} on {{ $json.platform }}. Check the calendar row and post it by hand.",
+        "otherOptions": {}
+      },
+      "id": "e0a0ea33-e1d6-567c-94d6-2a1cb1962c6f",
+      "name": "Slack - Alert failed post",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Every 15 minutes": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Read content calendar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Read content calendar": {
+      "main": [
+        [
+          {
+            "node": "Select approved rows that are due",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select approved rows that are due": {
+      "main": [
+        [
+          {
+            "node": "Route by platform",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by platform": {
+      "main": [
+        [
+          {
+            "node": "LinkedIn - Create post",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "X - Create post",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Facebook - Create post",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets - Mark failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LinkedIn - Create post": {
+      "main": [
+        [
+          {
+            "node": "Prepare log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "X - Create post": {
+      "main": [
+        [
+          {
+            "node": "Prepare log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Facebook - Create post": {
+      "main": [
+        [
+          {
+            "node": "Prepare log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare log": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log URL back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log URL back": {
+      "main": [
+        []
+      ]
+    },
+    "Sheets - Mark failed": {
+      "main": [
+        [
+          {
+            "node": "Slack - Alert failed post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Alert failed post": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

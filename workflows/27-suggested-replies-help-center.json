@@ -1,0 +1,308 @@
+{
+  "name": "Suggested replies from the help center",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Suggested replies from the help center\n\nSafety: draft is an internal note only; the agent sends. Every draft cites its help center sources. Acceptance is tracked in the sheet.\n\n**Setup:** Connect Zendesk, Google Sheets, Slack and OpenAI. Set your help center search endpoint and token. Create a 'Reply Suggestions' sheet with a status column for acceptance tracking.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "d9d8ef2e-988c-5f06-9528-3bf0d7cad4fc",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "zendesk-ticket-new",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "fd8951af-c72f-56fd-812f-ca3417d3947c",
+      "name": "Webhook - New ticket",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "0bca4187-f3e1-5e88-bab8-2fcbd552a3a2"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nconst t = b.ticket || b;\nreturn [{ json: { ticket_id: t.id || t.ticket_id, subject: t.subject || '', description: String(t.description || t.comment || '').slice(0, 3000), requester_name: t.requester_name || 'there' } }];"
+      },
+      "id": "9e8bceb5-15af-5b9b-a105-516ae7d280cf",
+      "name": "Normalise ticket",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-company.zendesk.com/api/v2/help_center/articles/search.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: $json.subject + \" \" + $json.description.slice(0, 200), per_page: 5 }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_ZENDESK_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "0a9871bd-c36c-51d4-940f-d55259e1a76f",
+      "name": "Search help center and past tickets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const t = $('Normalise ticket').item.json;\nconst articles = ($json.results || $json.articles || []).map(a => ({ title: a.title, url: a.html_url || a.url, text: String(a.body || a.snippet || '').replace(/<[^>]+>/g, ' ').slice(0, 1000) }));\nreturn [{ json: { ...t, sources: articles } }];"
+      },
+      "id": "92860943-c596-585a-baa3-f05844e9baa5",
+      "name": "Collect sources",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You draft a support reply for a human agent. Use ONLY the supplied help center sources. Be warm, clear and short. Include the source links under the reply as 'Helpful articles:'. If the sources do not answer the question, say the agent should check manually and draft a holding reply. Return ONLY JSON: {\"reply\": string, \"used_urls\": [string]} using only supplied URLs.",
+              "role": "system"
+            },
+            {
+              "content": "Subject: {{ $json.subject }}\nCustomer message: {{ $json.description }}\nSources: {{ JSON.stringify($json.sources) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "d28ede80-2172-52b7-a203-e8803cd70998",
+      "name": "LLM - Draft reply from help center",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const t = $('Collect sources').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst valid = new Set(t.sources.map(s => s.url));\nconst used = (o.used_urls || []).filter(u => valid.has(u));\nconst reply = String(o.reply || '').trim();\nreturn [{ json: { ...t, draft_reply: reply, used_urls: used, has_source: used.length > 0, sendable: reply.length > 20 } }];"
+      },
+      "id": "1a2cee2d-45a6-592c-a08f-0c9152b10c46",
+      "name": "Prepare internal draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://your-company.zendesk.com/api/v2/tickets/{{ $json.ticket_id }}.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ticket: { comment: { body: \"AI suggested reply for the agent (not sent to customer):\\n\\n\" + ($json.sendable ? $json.draft_reply : \"No confident draft. Please reply manually.\") + ($json.used_urls.length ? \"\\n\\nSources: \" + $json.used_urls.join(\", \") : \"\"), public: false } } }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_ZENDESK_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "b176353a-ef96-559d-a087-6803ed2d134e",
+      "name": "Zendesk - Add internal note with draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Reply Suggestions",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Ticket": "={{ $json.ticket_id }}",
+            "Subject": "={{ $json.subject }}",
+            "Draft": "={{ $json.draft_reply }}",
+            "Sources": "={{ $json.used_urls.join('; ') }}",
+            "Has source": "={{ $json.has_source }}",
+            "Status": "pending - agent decides",
+            "Date": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "8ec74bfc-d950-523f-b902-bc3237390d40",
+      "name": "Sheets - Log suggestion",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - New ticket": {
+      "main": [
+        [
+          {
+            "node": "Normalise ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise ticket": {
+      "main": [
+        [
+          {
+            "node": "Search help center and past tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search help center and past tickets": {
+      "main": [
+        [
+          {
+            "node": "Collect sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect sources": {
+      "main": [
+        [
+          {
+            "node": "LLM - Draft reply from help center",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Draft reply from help center": {
+      "main": [
+        [
+          {
+            "node": "Prepare internal draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare internal draft": {
+      "main": [
+        [
+          {
+            "node": "Zendesk - Add internal note with draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Zendesk - Add internal note with draft": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log suggestion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log suggestion": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

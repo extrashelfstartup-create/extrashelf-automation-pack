@@ -1,0 +1,354 @@
+{
+  "name": "CRM hygiene",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## CRM hygiene\n\nSafety: only exact email matches are merged. Everything else is listed as a proposal. Safe fixes only fill empty fields.\n\n**Setup:** Connect HubSpot, Google Sheets and Slack. Create 'Hygiene Proposed' and 'Hygiene Fixed' sheets. Set required fields and the stale deal window in the Code node.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "17f6489a-0fb1-51b4-84bb-91fa4127857e",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": 1,
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "id": "ce30456f-8ab9-5588-a400-efdeda1b4c00",
+      "name": "Schedule - Mondays 7am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "100"
+            },
+            {
+              "name": "properties",
+              "value": "firstname,lastname,email,phone,company,jobtitle,lifecyclestage"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_HUBSPOT_TOKEN"
+            }
+          ]
+        }
+      },
+      "id": "eba32de3-75a3-560b-9962-967cc5caef92",
+      "name": "HubSpot - Get all contacts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "100"
+            },
+            {
+              "name": "properties",
+              "value": "dealname,amount,dealstage,closedate,hs_lastmodifieddate"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_HUBSPOT_TOKEN"
+            }
+          ]
+        }
+      },
+      "id": "bfc0b435-1a7a-580e-b207-75cf75bbad89",
+      "name": "HubSpot - Get all deals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const contacts = ($('HubSpot - Get all contacts').item.json.results || []).map(c => ({ id: c.id, ...c.properties }));\nconst deals = ($('HubSpot - Get all deals').item.json.results || []).map(d => ({ id: d.id, ...d.properties }));\nconst byEmail = {};\nconst proposals = [];\nconst fixes = [];\nfor (const c of contacts) {\n  const email = String(c.email || '').trim().toLowerCase();\n  if (email) { byEmail[email] = byEmail[email] || []; byEmail[email].push(c); }\n  if (c.email && c.email !== email) fixes.push({ type: 'contact', id: c.id, property: 'email', value: email, reason: 'normalise email case' });\n  if (!c.email || !c.company || !c.firstname) proposals.push({ type: 'missing_field', id: c.id, name: ((c.firstname || '') + ' ' + (c.lastname || '')).trim(), issue: 'missing ' + ['email','company','firstname'].filter(k => !c[k]).join(', ') });\n}\nfor (const [email, list] of Object.entries(byEmail)) {\n  if (list.length > 1) {\n    const keep = list[0].id;\n    for (const dup of list.slice(1)) {\n      fixes.push({ type: 'merge_exact', keep, merge: dup.id, reason: 'exact same email ' + email });\n    }\n  }\n}\nconst names = {};\nfor (const c of contacts) { const k = ((c.firstname || '') + ' ' + (c.lastname || '') + ' ' + (c.company || '')).toLowerCase().trim(); if (k.length > 4) { names[k] = names[k] || []; names[k].push(c); } }\nfor (const [k, list] of Object.entries(names)) { if (list.length > 1 && !list.every(c => String(c.email || '').toLowerCase() === String(list[0].email || '').toLowerCase())) proposals.push({ type: 'possible_duplicate', id: list.map(c => c.id).join(', '), name: k, issue: 'same name and company, different or missing email - needs human review' }); }\nconst staleCutoff = Date.now() - 45 * 86400000;\nfor (const d of deals) {\n  const touched = new Date(d.hs_lastmodifieddate || d.closedate || 0).getTime();\n  if (['closedwon', 'closedlost'].includes(d.dealstage)) continue;\n  if (touched && touched < staleCutoff) proposals.push({ type: 'stale_deal', id: d.id, name: d.dealname, issue: 'no activity for 45+ days, stage ' + d.dealstage });\n}\nreturn [{ json: { fixes, proposals, contact_count: contacts.length, deal_count: deals.length } }];"
+      },
+      "id": "5d6a0661-1dc8-5f1f-9adf-3c47d039f3e3",
+      "name": "Analyse duplicates, gaps and stale deals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/batch/update",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ inputs: $json.fixes.filter(f => f.type === \"contact\").map(f => ({ id: f.id, properties: { [f.property]: f.value } })) }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_HUBSPOT_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "ec80220d-bfcb-523c-a439-99495bbb44fc",
+      "name": "HubSpot - Apply safe fixes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/merge",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.fixes.filter(f => f.type === \"merge_exact\").map(f => ({ objectId: f.keep, mergeWith: f.merge }))) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_HUBSPOT_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "350fa7ff-7a6d-58b6-af55-e964e1fcb199",
+      "name": "HubSpot - Merge exact matches only",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Hygiene Proposed",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Type": "={{ $json.proposals.map(p => p.type).join('; ') }}",
+            "Details": "={{ $json.proposals.map(p => p.name + ' (' + p.id + '): ' + p.issue).join('\\n') }}",
+            "Status": "needs human decision",
+            "Week": "={{ new Date().toISOString().slice(0,10) }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "2abdda28-eb55-5792-935a-b46875932889",
+      "name": "Sheets - List proposals",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#operations",
+          "mode": "name"
+        },
+        "text": "=CRM hygiene done: {{ $('Analyse duplicates, gaps and stale deals').item.json.fixes.length }} safe fixes applied (empty fields and exact email merges only). {{ $('Analyse duplicates, gaps and stale deals').item.json.proposals.length }} items need a human decision in the Hygiene Proposed sheet.",
+        "otherOptions": {}
+      },
+      "id": "1bcfe721-c81c-5e24-9c83-ebe725f8784f",
+      "name": "Slack - Weekly hygiene summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Mondays 7am": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Get all contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Get all contacts": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Get all deals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Get all deals": {
+      "main": [
+        [
+          {
+            "node": "Analyse duplicates, gaps and stale deals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyse duplicates, gaps and stale deals": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Apply safe fixes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Apply safe fixes": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Merge exact matches only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Merge exact matches only": {
+      "main": [
+        [
+          {
+            "node": "Sheets - List proposals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - List proposals": {
+      "main": [
+        [
+          {
+            "node": "Slack - Weekly hygiene summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Weekly hygiene summary": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

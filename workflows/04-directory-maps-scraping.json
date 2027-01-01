@@ -1,0 +1,459 @@
+{
+  "name": "Directory and Maps listing gap finder",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Directory and Maps listing gap finder\n\nSafety: uses the official Google Places API only, with delay between calls. Every row keeps its Google Maps link. Respect platform terms.\n\n**Setup:** Add your Google Places API key in both HTTP nodes. Set the niche and city in 'Set niche and city'. Connect Google Sheets, Slack and OpenAI.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "ebb71861-1dd2-5b92-acf9-73248869f4aa",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "7f996521-c6f7-5aad-bb62-ea05bcb545bc",
+      "name": "Manual Trigger - Run scan",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ac5884a4-a0e4-5877-9f94-244b4e7dca50",
+              "name": "niche",
+              "value": "hair salon",
+              "type": "string"
+            },
+            {
+              "id": "6ed87097-29f4-543f-ad17-225296ffea22",
+              "name": "city",
+              "value": "Austin, TX",
+              "type": "string"
+            },
+            {
+              "id": "d7b5e5eb-d41f-5bec-98ba-d8fd8f08998a",
+              "name": "max_results",
+              "value": "40",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "163996dc-3b03-510a-a874-aa08c268b7bb",
+      "name": "Set niche and city",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://maps.googleapis.com/maps/api/place/textsearch/json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "={{ $json.niche + ' in ' + $json.city }}"
+            },
+            {
+              "name": "key",
+              "value": "YOUR_GOOGLE_PLACES_KEY"
+            }
+          ]
+        }
+      },
+      "id": "05a071d8-21bf-561f-9f23-feaee00f7ced",
+      "name": "Places - Text search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const places = ($json.results || []).slice(0, Number($('Set niche and city').item.json.max_results || 40));\nreturn places.map(p => ({ json: { place_id: p.place_id, name: p.name, address: p.formatted_address, rating: p.rating || null, user_ratings_total: p.user_ratings_total || 0, maps_url: 'https://www.google.com/maps/place/?q=place_id:' + p.place_id } }));"
+      },
+      "id": "3f2eeee6-b522-53a7-a0ab-ea0472e1ff8e",
+      "name": "Take place IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://maps.googleapis.com/maps/api/place/details/json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "place_id",
+              "value": "={{ $json.place_id }}"
+            },
+            {
+              "name": "fields",
+              "value": "name,formatted_phone_number,website,rating,user_ratings_total,reviews,url"
+            },
+            {
+              "name": "key",
+              "value": "YOUR_GOOGLE_PLACES_KEY"
+            }
+          ]
+        }
+      },
+      "id": "e63445dd-87e6-5e24-8092-c3235a765e68",
+      "name": "Places - Details",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "await new Promise(r => setTimeout(r, 500));\nreturn $input.all();"
+      },
+      "id": "46989609-27e5-51d2-bfee-44e2cfbb2455",
+      "name": "Wait between API calls",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $('Take place IDs').item.json;\nconst d = ($json.result) || $json || {};\nconst website = d.website || '';\nconst reviews = d.reviews || [];\nconst replied = reviews.some(r => r.author_reply || r.owner_reply);\nconst gaps = [];\nif (!website) gaps.push('no website');\nif (!d.formatted_phone_number) gaps.push('no phone listed');\nif (reviews.length && !replied) gaps.push('no review replies');\nreturn [{ json: { ...base, phone: d.formatted_phone_number || '', website, rating: d.rating || base.rating, review_count: d.user_ratings_total || base.user_ratings_total, has_review_reply: replied, gaps, maybe_booking_gap: Boolean(website) } }];"
+      },
+      "id": "ca076c96-0272-5219-8c90-7ad7d5a015cf",
+      "name": "Build audit row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.website }}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "id": "fe6be1bd-8699-5fbf-8aa2-2dd207fa538e",
+      "name": "Website - Check booking page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $('Build audit row').item.json;\nconst html = String($json.data || $json.body || '').toLowerCase();\nconst bookingSignals = ['calendly', 'book now', 'book online', 'booksy', 'squareup', 'appointment', 'resy', 'opentable', 'vagaro', 'mindbody', 'schedulicity'];\nconst hasBooking = bookingSignals.some(s => html.includes(s));\nif (row.website && !row.website.startsWith('http')) return [{ json: { ...row, has_online_booking: false, gaps: [...row.gaps, 'no online booking detected'] } }];\nif (!row.website) return [{ json: { ...row, has_online_booking: false } }];\nconst gaps = row.gaps.filter(g => g !== 'no online booking detected');\nif (!hasBooking) gaps.push('no online booking detected');\nreturn [{ json: { ...row, has_online_booking: hasBooking, gaps } }];"
+      },
+      "id": "736ff486-5b93-5a7d-a26a-cfa33a3be512",
+      "name": "Detect booking gap",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are a local marketing consultant. Given a business row with detected gaps, choose the single strongest gap to lead with and write one short outreach angle sentence. Only use the gaps listed. Return plain text: '<gap>: <angle>'.",
+              "role": "system"
+            },
+            {
+              "content": "Business: {{ $json.name }} ({{ $json.rating }} stars, {{ $json.review_count }} reviews)\nGaps: {{ $json.gaps.join(', ') }}\nWebsite: {{ $json.website || 'none' }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "228c153e-d1a4-5f1b-98c1-4c3f9e27d093",
+      "name": "LLM - Pick the gap to sell into",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        380,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $('Detect booking gap').item.json;\nconst angle = String($json.message?.content || '').trim();\nreturn [{ json: { ...row, lead_gap: angle || (row.gaps[0] + ': reach out with a simple fix'), source_link: row.maps_url } }];"
+      },
+      "id": "fdba3694-49b0-554a-a2b2-5efa7d7599d4",
+      "name": "Finalise lead row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Maps Gaps",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Business": "={{ $json.name }}",
+            "Address": "={{ $json.address }}",
+            "Phone": "={{ $json.phone }}",
+            "Website": "={{ $json.website }}",
+            "Rating": "={{ $json.rating }}",
+            "Reviews": "={{ $json.review_count }}",
+            "Gaps": "={{ $json.gaps.join('; ') }}",
+            "Sales angle": "={{ $json.lead_gap }}",
+            "Source": "={{ $json.source_link }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "68349540-38cc-5aa6-8072-fe85136724cb",
+      "name": "Sheets - Append listing",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#growth",
+          "mode": "name"
+        },
+        "text": "=Maps gap scan done for {{ $('Set niche and city').item.json.niche }} in {{ $('Set niche and city').item.json.city }}. Rows are in the sheet with their Maps source links.",
+        "otherOptions": {}
+      },
+      "id": "58d1d255-d8a9-5b40-b5df-75582726ccf8",
+      "name": "Slack - Scan summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        600
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger - Run scan": {
+      "main": [
+        [
+          {
+            "node": "Set niche and city",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set niche and city": {
+      "main": [
+        [
+          {
+            "node": "Places - Text search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Places - Text search": {
+      "main": [
+        [
+          {
+            "node": "Take place IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Take place IDs": {
+      "main": [
+        [
+          {
+            "node": "Places - Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Places - Details": {
+      "main": [
+        [
+          {
+            "node": "Wait between API calls",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait between API calls": {
+      "main": [
+        [
+          {
+            "node": "Build audit row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build audit row": {
+      "main": [
+        [
+          {
+            "node": "Website - Check booking page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Website - Check booking page": {
+      "main": [
+        [
+          {
+            "node": "Detect booking gap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Detect booking gap": {
+      "main": [
+        [
+          {
+            "node": "LLM - Pick the gap to sell into",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Pick the gap to sell into": {
+      "main": [
+        [
+          {
+            "node": "Finalise lead row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalise lead row": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Append listing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Append listing": {
+      "main": [
+        [
+          {
+            "node": "Slack - Scan summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Scan summary": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

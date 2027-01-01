@@ -1,0 +1,302 @@
+{
+  "name": "Ad creative variations",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Ad creative variations\n\nSafety: every variant runs through a platform-rules checklist. Rejected variants are logged. Nothing launches from this workflow.\n\n**Setup:** Connect Airtable, Google Sheets and OpenAI. Send {angle, audience, offer, platform} to the webhook. Edit limits and banned claims in 'Platform rules checklist'.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "70955537-2a3e-57c3-8e4a-1fa4d179b3a1",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ad-brief",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "5657a505-9ea8-53bc-8312-d1f5981a0093",
+      "name": "Webhook - New ad brief",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "8fb57f29-d54f-5577-992e-d004020f3bdd"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nreturn [{ json: { angle: b.angle || 'save time', audience: b.audience || 'small business owners', offer: b.offer || 'free trial', platform: b.platform || 'meta', brand: b.brand || 'Our brand' } }];"
+      },
+      "id": "109258c1-6cb1-580d-bd90-ac2008db3132",
+      "name": "Load ad rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are a careful ad copywriter. For the brief write 5 headline variants, 5 body variants and 3 image prompts. No guaranteed results, no income claims, no medical claims, no before/after body images, no naming personal attributes. Keep headlines under 40 characters and bodies under 125 characters. Return ONLY JSON: {\"headlines\": [string], \"bodies\": [string], \"image_prompts\": [string]}.",
+              "role": "system"
+            },
+            {
+              "content": "Brief: {{ JSON.stringify($json) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "88762c25-5292-52bd-8d56-ccf229a50370",
+      "name": "LLM - Write ad variants and image prompts",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const brief = $('Load ad rules').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst banned = [/guarantee/i, /100% (results|success|effective)/i, /\\b(cure|treat|heal)\\b/i, /lose \\d+ (kg|lbs|pounds)/i, /get rich/i, /before and after/i, /\\b(you are|are you) (fat|ugly|poor)\\b/i, /\\b(instant|overnight) results\\b/i];\nconst headlines = (o.headlines || []).map(h => ({ text: h, type: 'headline' }));\nconst bodies = (o.bodies || []).map(b => ({ text: b, type: 'body' }));\nconst variants = [...headlines, ...bodies].map(v => {\n  const issues = [];\n  const limit = v.type === 'headline' ? 40 : 125;\n  if (v.text.length > limit) issues.push('over ' + limit + ' chars');\n  if (banned.some(rx => rx.test(v.text))) issues.push('banned claim or imagery');\n  if (/[A-Z]{5,}/.test(v.text)) issues.push('excessive caps');\n  if (/[!?]{2,}/.test(v.text)) issues.push('repeated punctuation');\n  return { ...v, issues, passed: issues.length === 0 };\n});\nreturn [{ json: { ...brief, variants, image_prompts: (o.image_prompts || []).slice(0, 3), passed_count: variants.filter(v => v.passed).length, all_passed: variants.filter(v => v.passed).length > 0 } }];"
+      },
+      "id": "1d436bdb-3914-53a7-84e6-05ce79c380d0",
+      "name": "Platform rules checklist",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.item.json;\nconst passed = r.variants.filter(v => v.passed);\nconst rejected = r.variants.filter(v => !v.passed);\nconst out = [];\nif (passed.length) out.push({ json: { ...r, bucket: 'pass', variants: passed } });\nif (rejected.length) out.push({ json: { ...r, bucket: 'reject', variants: rejected } });\nreturn out;"
+      },
+      "id": "e7057f81-7e6e-5af3-82aa-8a32fe0b71d9",
+      "name": "Split passing and rejected variants",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "dbdd1498-4853-5559-aa42-e898db909910",
+                    "leftValue": "={{ $json.bucket }}",
+                    "rightValue": "pass",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "passed"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "afad9efb-842e-58f3-96d3-5afabb71ae26",
+      "name": "Route checklist result",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "record",
+        "operation": "create",
+        "baseId": "YOUR_BASE_ID",
+        "tableId": "YOUR_TABLE_ID",
+        "fields": {
+          "Brief": "={{ $json.angle + ' / ' + $json.audience }}",
+          "Platform": "={{ $json.platform }}",
+          "Passed variants": "={{ $json.variants.map(v => v.type + ': ' + v.text).join('\\n') }}",
+          "Image prompts": "={{ $json.image_prompts.join('\\n') }}",
+          "Status": "needs review"
+        },
+        "options": {}
+      },
+      "id": "4277a9c3-67df-5cc1-afa5-6ca8d4bfca60",
+      "name": "Airtable - Add to review board",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Rejected Ad Copy",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Brief": "={{ $json.angle }}",
+            "Platform": "={{ $json.platform }}",
+            "Rejected": "={{ $json.variants.map(v => v.type + ': ' + v.text + ' [' + v.issues.join(', ') + ']').join('\\n') }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "f60c598a-0027-586e-97d5-26e5a61cda1f",
+      "name": "Sheets - Log rejected variants",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - New ad brief": {
+      "main": [
+        [
+          {
+            "node": "Load ad rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load ad rules": {
+      "main": [
+        [
+          {
+            "node": "LLM - Write ad variants and image prompts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Write ad variants and image prompts": {
+      "main": [
+        [
+          {
+            "node": "Platform rules checklist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Platform rules checklist": {
+      "main": [
+        [
+          {
+            "node": "Split passing and rejected variants",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split passing and rejected variants": {
+      "main": [
+        [
+          {
+            "node": "Route checklist result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route checklist result": {
+      "main": [
+        [
+          {
+            "node": "Airtable - Add to review board",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets - Log rejected variants",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Airtable - Add to review board": {
+      "main": [
+        []
+      ]
+    },
+    "Sheets - Log rejected variants": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

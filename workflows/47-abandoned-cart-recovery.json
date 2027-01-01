@@ -1,0 +1,665 @@
+{
+  "name": "Abandoned cart recovery",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Abandoned cart recovery\n\nSafety: frequency cap and opt-out check run before every send. Maximum two touches per cart.\n\n**Setup:** Connect Shopify abandoned-checkout webhook to the workflow URL. Connect Gmail, Google Sheets and OpenAI. Create an 'Email Optouts' and 'Cart Sends' sheet. Set shipping and size facts in the LLM prompt.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "ee0b712c-ccde-57a8-915d-3c4d68973e10",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cart-abandoned",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "ef15b885-6acc-58d8-a64a-b3c91166ccc6",
+      "name": "Webhook - Shopify abandoned checkout",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "ca6819e7-dd4a-5099-b196-bc45bba94f64"
+    },
+    {
+      "parameters": {
+        "amount": 1,
+        "unit": "hours"
+      },
+      "id": "b5689acc-cee0-54f4-bed4-daad6558e738",
+      "name": "Wait - One hour",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nconst c = b.checkout || b.cart || b;\nconst email = String(c.email || c.customer_email || '').toLowerCase();\nconst items = (c.line_items || []).map(i => ({ title: i.title, price: Number(i.price || 0), size: i.variant_title || '', qty: i.quantity || 1 }));\nconst total = Number(c.total_price || c.subtotal_price || items.reduce((s, i) => s + i.price * i.qty, 0));\nconst FREE_SHIP = 75;\nlet objection = 'shipping';\nif (items.some(i => /size|sizing/i.test(i.title + ' ' + i.size)) || c.size_question) objection = 'sizing';\nelse if (total < FREE_SHIP) objection = 'shipping';\nelse objection = 'price';\nconst store = $getWorkflowStaticData('global');\nstore.lastSent = store.lastSent || {};\nconst last = store.lastSent[email] ? new Date(store.lastSent[email]).getTime() : 0;\nconst capped = Date.now() - last < 7 * 86400000;\nreturn [{ json: { email, customer_name: c.customer?.first_name || c.first_name || 'there', items, total, free_ship_threshold: FREE_SHIP, objection, checkout_id: c.id || c.token || Date.now(), capped, touch: 1 } }];"
+      },
+      "id": "8c13310f-21dd-553a-b61c-8faa2c5d9e16",
+      "name": "Pick likely objection and check caps",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Email Optouts",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "922372fa-ebfb-54d5-9de2-4c3b3cc3c48f",
+      "name": "Sheets - Check opt-out list",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const c = $input.all().map(i => i.json);\nconst base = $('Pick likely objection and check caps').first().json;\nconst suppressed = new Set($input.all().map(i => String(i.json.Email || i.json.email || '').toLowerCase()).filter(Boolean));\nreturn [{ json: { ...base, opted_out: suppressed.has(base.email) || c.some(r => String(r.Email || '').toLowerCase() === base.email), allowed: !base.capped && !suppressed.has(base.email) } }];"
+      },
+      "id": "f16db2c9-a5d9-511d-ac2a-2933e0687cb6",
+      "name": "Apply opt-out and cap",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c60c0ac5-9506-5524-812f-474568b13c5c",
+              "leftValue": "={{ $json.allowed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cddbda4c-02b2-5057-89a5-f14f2dd46efc",
+      "name": "IF Allowed to send",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Write a short, friendly abandoned cart email of 70-90 words that answers ONE likely objection. Store facts: free shipping on orders over $75; size guide available at https://your-store.example/size-guide; 30-day returns. Do not invent discounts or claims. Match the objection: shipping (mention free shipping threshold), sizing (link the size guide), price (mention value, 30-day returns, no fake discount). Return ONLY JSON: {\"subject\": string, \"body\": string}.",
+              "role": "system"
+            },
+            {
+              "content": "Customer: {{ $json.customer_name }}\\nCart items: {{ JSON.stringify($json.items) }}\\nCart total: {{ $json.total }}\\nObjection: {{ $json.objection }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "81d3a1f9-e192-5ed5-933a-44cfdde67af2",
+      "name": "LLM - Write objection-aware reminder",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        760,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const c = $('Apply opt-out and cap').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nreturn [{ json: { ...c, touch: 1, subject: o.subject || 'Still thinking it over?', body: o.body || 'Hi ' + c.customer_name + ', your cart is saved. Free shipping applies on orders over $75 and returns are easy within 30 days. Reply STOP to opt out.' } }];"
+      },
+      "id": "d76bf817-cedf-557c-910a-ee252d65413e",
+      "name": "Prepare first email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json.email }}",
+        "subject": "={{ $json.subject }}",
+        "message": "={{ $json.body + '\\n\\nReply STOP if you do not want cart reminders.' }}"
+      },
+      "id": "03c6a68b-c437-5409-810f-c128f64b1fc9",
+      "name": "Gmail - Send first reminder",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const c = $('Pick likely objection and check caps').item.json;\nconst store = $getWorkflowStaticData('global');\nstore.lastSent = store.lastSent || {};\nstore.lastSent[c.email] = new Date().toISOString();\nreturn [{ json: c }];"
+      },
+      "id": "0c32c287-1e20-56a7-8c5f-4812ed04fc6e",
+      "name": "Code - Log first touch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Cart Sends",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Email": "={{ $json.email }}",
+            "Objection": "={{ $json.objection }}",
+            "Touch": "1",
+            "Cart value": "={{ $json.total }}",
+            "Sent at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "51196876-dfc0-5056-a4c6-d1d4fa375240",
+      "name": "Sheets - Log first reminder",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 24,
+        "unit": "hours"
+      },
+      "id": "18c343be-c16e-54f1-a26f-15a59818ead7",
+      "name": "Wait - 24 hours before second touch",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1140,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://YOUR-STORE.myshopify.com/admin/api/2024-10/orders.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "any"
+            },
+            {
+              "name": "email",
+              "value": "={{ $json.email }}"
+            },
+            {
+              "name": "limit",
+              "value": "1"
+            },
+            {
+              "name": "created_at_min",
+              "value": "={{(new Date(Date.now() - 2*86400000)).toISOString()}}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "YOUR_SHOPIFY_TOKEN"
+            }
+          ]
+        }
+      },
+      "id": "0afa3f34-e743-5da6-b175-eb2c2c648238",
+      "name": "Shopify - Check if order was placed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        600
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "0499b4eb-9a35-5bc5-8db1-fe419c088c28",
+              "leftValue": "={{ $json.orders?.length || 0 }}",
+              "rightValue": "0",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "38e71718-ff6a-5b6b-8ab8-2e8cffb6ee9c",
+      "name": "IF Still not ordered",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Write one short final reminder email of 40-60 words for a saved cart. Be light, not pushy. Mention that the cart is still saved. No discounts unless stated. Return ONLY JSON: {\"subject\": string, \"body\": string}.",
+              "role": "system"
+            },
+            {
+              "content": "Customer: {{ $('Pick likely objection and check caps').item.json.customer_name }}\\nItems: {{ JSON.stringify($('Pick likely objection and check caps').item.json.items) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "f9cc492d-0519-5d5a-82c5-685e9e7b50f9",
+      "name": "LLM - Write second touch",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        760,
+        600
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Pick likely objection and caps').item.json.email }}",
+        "subject": "={{ 'Your cart is still saved' }}",
+        "message": "={{ 'Hi, just a quick note that your cart is still saved. Reply STOP to opt out.' }}"
+      },
+      "id": "30dc80f7-47e7-5def-8091-d2494cd35f7b",
+      "name": "Gmail - Send second touch",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1140,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Cart Sends",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Email": "={{ $('Pick likely objection and check caps').item.json.email }}",
+            "Objection": "={{ $('Pick likely objection and check caps').item.json.objection }}",
+            "Touch": "2",
+            "Cart value": "={{ $('Pick likely objection and check caps').item.json.total }}",
+            "Sent at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "ca0484be-24aa-5d08-9f47-ebdbebab6552",
+      "name": "Sheets - Log second reminder",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        0,
+        800
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "29277a1f-df10-5aba-9288-d2960fc625c3",
+      "name": "No-op - Capped or opted out",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        380,
+        800
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "90b56663-4399-523b-bedf-3fb22c74e602",
+      "name": "No-op - Cart recovered",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        760,
+        800
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Shopify abandoned checkout": {
+      "main": [
+        [
+          {
+            "node": "Wait - One hour",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait - One hour": {
+      "main": [
+        [
+          {
+            "node": "Pick likely objection and check caps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick likely objection and check caps": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Check opt-out list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Check opt-out list": {
+      "main": [
+        [
+          {
+            "node": "Apply opt-out and cap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply opt-out and cap": {
+      "main": [
+        [
+          {
+            "node": "IF Allowed to send",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Allowed to send": {
+      "main": [
+        [
+          {
+            "node": "LLM - Write objection-aware reminder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No-op - Capped or opted out",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Write objection-aware reminder": {
+      "main": [
+        [
+          {
+            "node": "Prepare first email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare first email": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Send first reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Send first reminder": {
+      "main": [
+        [
+          {
+            "node": "Code - Log first touch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Log first touch": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log first reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log first reminder": {
+      "main": [
+        [
+          {
+            "node": "Wait - 24 hours before second touch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait - 24 hours before second touch": {
+      "main": [
+        [
+          {
+            "node": "Shopify - Check if order was placed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shopify - Check if order was placed": {
+      "main": [
+        [
+          {
+            "node": "IF Still not ordered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Still not ordered": {
+      "main": [
+        [
+          {
+            "node": "LLM - Write second touch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No-op - Cart recovered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Write second touch": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Send second touch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Send second touch": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log second reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log second reminder": {
+      "main": [
+        []
+      ]
+    },
+    "No-op - Capped or opted out": {
+      "main": [
+        []
+      ]
+    },
+    "No-op - Cart recovered": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

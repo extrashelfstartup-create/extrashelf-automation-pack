@@ -1,0 +1,380 @@
+{
+  "name": "Invoice chasing",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Invoice chasing\n\nSafety: chasing pauses on payment or dispute. Each stage (3, 7, 14 days) is sent once per invoice and logged.\n\n**Setup:** Connect Xero, Gmail, Slack and Google Sheets. Set your payment link and sender name in the Code node. Point Xero credentials in the HTTP node.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "4bf395ff-0bc8-53b8-a5e7-4a915e06a498",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "id": "cfbc02b4-ae0b-5bca-b1e7-3dbabe646147",
+      "name": "Schedule - Weekday mornings",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.xero.com/api.xro/2.0/Invoices",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "Statuses",
+              "value": "AUTHORISED"
+            },
+            {
+              "name": "where",
+              "value": "DueDate < DateTime.UtcNow"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_XERO_TOKEN"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "85f48420-c43a-518b-ae1e-9a6c6b91c650",
+      "name": "Xero - Get open invoices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $json.Invoices || $json.invoices || [];\nconst store = $getWorkflowStaticData('global');\nstore.sent = store.sent || {};\nconst today = new Date();\nconst out = [];\nfor (const inv of rows) {\n  const status = String(inv.Status || inv.status || '').toUpperCase();\n  const paid = Number(inv.AmountPaid ?? inv.amount_paid ?? 0) >= Number(inv.Total ?? inv.total ?? 0);\n  const disputed = Boolean(inv.Disputed || inv.disputed) || (inv.Tags || []).some(t => String(t).toLowerCase() === 'disputed');\n  if (paid || disputed || ['PAID', 'VOIDED', 'DELETED'].includes(status)) continue;\n  const due = new Date(inv.DueDate || inv.due_date);\n  const days = Math.floor((today - due) / 86400000);\n  let stage = null;\n  if (days >= 14) stage = '14'; else if (days >= 7) stage = '7'; else if (days >= 3) stage = '3';\n  if (!stage) continue;\n  const key = String(inv.InvoiceID || inv.invoice_id) + ':' + stage;\n  if (store.sent[key]) continue;\n  out.push({ json: { invoice_id: inv.InvoiceID || inv.invoice_id, invoice_number: inv.InvoiceNumber || inv.invoice_number, contact_name: inv.Contact?.Name || inv.contact_name || 'there', contact_email: String(inv.Contact?.EmailAddress || inv.contact_email || '').toLowerCase(), amount_due: Number(inv.AmountDue ?? inv.amount_due ?? inv.total ?? 0), currency: inv.CurrencyCode || inv.currency || 'USD', due_date: inv.DueDate || inv.due_date, days_overdue: days, stage, payment_url: inv.OnlineInvoiceUrl || inv.payment_url || 'https://your-payment-link.example', dedupe_key: key } });\n}\nreturn out;"
+      },
+      "id": "5830744b-8b01-52cf-bd84-93d1c60c558c",
+      "name": "Calculate overdue and pause rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.item.json;\nconst texts = {\n  '3': { subject: 'Friendly reminder: invoice ' + inv.invoice_number + ' is past due', body: 'Hi ' + inv.contact_name + ',\\n\\nJust a friendly reminder that invoice ' + inv.invoice_number + ' for ' + inv.amount_due + ' ' + inv.currency + ' was due on ' + inv.due_date + '. You can pay here: ' + inv.payment_url + '\\n\\nIf it is already paid, please ignore this note. Thank you!' },\n  '7': { subject: 'Second reminder: invoice ' + inv.invoice_number + ' is 7+ days overdue', body: 'Hi ' + inv.contact_name + ',\\n\\nInvoice ' + inv.invoice_number + ' for ' + inv.amount_due + ' ' + inv.currency + ' is now more than a week overdue. Please pay here: ' + inv.payment_url + '\\n\\nIf there is a question about the invoice, reply to this email and we will help.' },\n  '14': { subject: 'Final notice: invoice ' + inv.invoice_number + ' is 14+ days overdue', body: 'Hi ' + inv.contact_name + ',\\n\\nThis is a final reminder that invoice ' + inv.invoice_number + ' for ' + inv.amount_due + ' ' + inv.currency + ' is now more than two weeks overdue. Please pay here today: ' + inv.payment_url + '\\n\\nIf payment is already on its way or there is a dispute, please reply so we can pause reminders.' }\n};\nreturn [{ json: { ...inv, email_subject: texts[inv.stage].subject, email_body: texts[inv.stage].body } }];"
+      },
+      "id": "bc4dfcd4-5dd1-5b50-b8bd-e1d726961613",
+      "name": "Build reminder text by stage",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "add30e3b-bacc-5407-b925-31bf1f54de90",
+                    "leftValue": "={{ $json.stage }}",
+                    "rightValue": "14",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "day_14"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "159af647-aea6-5d50-a374-68529fbea787",
+      "name": "Route by overdue stage",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json.contact_email }}",
+        "subject": "={{ $json.email_subject }}",
+        "message": "={{ $json.email_body }}"
+      },
+      "id": "9e1c09f6-2768-5643-bd3c-d1a1dbae4b1a",
+      "name": "Gmail - Send 3 or 7 day reminder",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json.contact_email }}",
+        "subject": "={{ $json.email_subject }}",
+        "message": "={{ $json.email_body }}"
+      },
+      "id": "1ca2993b-3265-5854-8256-86b2a6c29a96",
+      "name": "Gmail - Send day 14 final notice",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#finance",
+          "mode": "name"
+        },
+        "text": "=:warning: Invoice {{ $json.invoice_number }} for {{ $json.contact_name }} is {{ $json.days_overdue }} days overdue ({{ $json.amount_due }} {{ $json.currency }}). Final notice sent. Please follow up personally.",
+        "otherOptions": {}
+      },
+      "id": "da7d7e76-fa13-5f3e-ba9c-11bf7906eb7e",
+      "name": "Slack - Notify owner day 14",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('Build reminder text by stage').item.json;\nconst store = $getWorkflowStaticData('global');\nstore.sent = store.sent || {};\nstore.sent[inv.dedupe_key] = new Date().toISOString();\nreturn [{ json: inv }];"
+      },
+      "id": "b694829e-344e-5723-bf92-1638710575f5",
+      "name": "Mark stage sent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Invoice Chasing Log",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Invoice": "={{ $json.invoice_number }}",
+            "Contact": "={{ $json.contact_email }}",
+            "Amount": "={{ $json.amount_due }}",
+            "Days overdue": "={{ $json.days_overdue }}",
+            "Stage": "={{ $json.stage }}",
+            "Sent at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "bd17d0e8-2b46-598b-8edf-087677dd9571",
+      "name": "Sheets - Log reminder",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Weekday mornings": {
+      "main": [
+        [
+          {
+            "node": "Xero - Get open invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Xero - Get open invoices": {
+      "main": [
+        [
+          {
+            "node": "Calculate overdue and pause rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate overdue and pause rules": {
+      "main": [
+        [
+          {
+            "node": "Build reminder text by stage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build reminder text by stage": {
+      "main": [
+        [
+          {
+            "node": "Route by overdue stage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by overdue stage": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Send day 14 final notice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gmail - Send 3 or 7 day reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Send 3 or 7 day reminder": {
+      "main": [
+        [
+          {
+            "node": "Mark stage sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Send day 14 final notice": {
+      "main": [
+        [
+          {
+            "node": "Slack - Notify owner day 14",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Notify owner day 14": {
+      "main": [
+        [
+          {
+            "node": "Mark stage sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark stage sent": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log reminder": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

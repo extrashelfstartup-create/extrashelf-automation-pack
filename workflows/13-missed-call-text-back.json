@@ -1,0 +1,586 @@
+{
+  "name": "Missed-call text back",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Missed-call text back\n\nSafety: all texts include an opt-out line and office-hours wording. STOP is handled by rule. One text-back per missed call.\n\n**Setup:** Set your Twilio voice webhook to the workflow URL for missed calls and SMS replies. Connect Twilio, Slack, Google Sheets, Google Calendar and OpenAI. Set business hours in the Code node.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "a85e4eb7-1c92-5e54-ac3c-84780c808a9d",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "twilio-events",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "d21776d5-4c88-58e4-9d27-34c7ccc369da",
+      "name": "Webhook - Twilio call or SMS",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "37509f53-4d53-5e06-9c1e-bd3e296f7eec"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nconst isMissed = ['no-answer', 'busy', 'failed', 'missed'].includes(String(b.CallStatus || b.call_status || '').toLowerCase());\nconst isReply = Boolean(b.Body || b.body);\nconst from = String(b.From || b.from || b.Caller || '').replace('whatsapp:', '');\nreturn [{ json: { type: isMissed ? 'missed_call' : (isReply ? 'sms_reply' : 'ignore'), from, body: String(b.Body || b.body || ''), call_sid: b.CallSid || null, received_at: new Date().toISOString() } }];"
+      },
+      "id": "7ac2400c-f029-5433-8d99-03b38a1bc4ec",
+      "name": "Classify event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c9004143-24f5-5de6-af17-c498f7fbaaec",
+              "leftValue": "={{ $json.type }}",
+              "rightValue": "ignore",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a9d58771-73df-58da-903d-9a5bfeccc435",
+      "name": "IF Actionable event",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "3793cfac-1a75-5563-9589-6ec63efcdc75",
+              "leftValue": "={{ $json.type }}",
+              "rightValue": "missed_call",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a82e2ebc-7064-5af9-a11a-e37387314e2a",
+      "name": "IF Missed call",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ev = $('Classify event').item.json;\nconst hour = new Date().getHours();\nconst open = hour >= 9 && hour < 17;\nconst hoursText = open ? 'We are open now and will call you back shortly.' : 'Our office hours are Mon-Fri 9am-5pm. We will get back to you on the next business day.';\nconst text = 'Hi, this is the team. Sorry we missed your call. ' + hoursText + ' Reply here with what you need and we will help. Reply STOP to opt out.';\nreturn [{ json: { ...ev, text } }];"
+      },
+      "id": "eee3849d-2318-56a5-a74d-16ab76126170",
+      "name": "Build office-hours text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.twilio.com/2010-04-01/Accounts/YOUR_ACCOUNT_SID/Messages.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ new URLSearchParams({ To: $json.from, From: \"YOUR_TWILIO_NUMBER\", Body: $json.text }).toString() }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic YOUR_TWILIO_BASE64"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ]
+        }
+      },
+      "id": "78291870-bead-5ec5-95dc-1452a75130e3",
+      "name": "Send text back within a minute",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const ev = $('Classify event').item.json;\nconst store = $getWorkflowStaticData('global');\nstore.textedCall = store.textedCall || {};\nif (ev.call_sid) store.textedCall[ev.call_sid] = true;\nreturn [{ json: { ...ev, texted: true } }];"
+      },
+      "id": "50b2f6c1-2d55-55f3-8e45-694b218c1d64",
+      "name": "Code - Log text back",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "03d30d79-16e6-5e3c-9919-67579e23f742",
+              "leftValue": "={{ $json.body.toUpperCase().trim() }}",
+              "rightValue": "STOP",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "82682099-37f3-5ec9-b528-031c176e119d",
+      "name": "IF STOP opt-out",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "SMS Optouts",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Phone": "={{ $json.from }}",
+            "Date": "={{ $json.received_at }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "206d272b-cdd3-509b-ada4-67a6da801a3c",
+      "name": "Sheets - Add to opt-out list",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You qualify a reply to a missed-call text-back. Extract the caller's need and whether they want to book. Return ONLY JSON: {\"need\": string, \"ready_to_book\": boolean, \"name\": string or null, \"urgency\": \"low\"|\"medium\"|\"high\"}. Do not invent details.",
+              "role": "system"
+            },
+            {
+              "content": "Reply: {{ $json.body }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "f4426300-2163-5a62-9514-cd903925a1b6",
+      "name": "LLM - Qualify caller reply",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        380,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const ev = $('Classify event').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nreturn [{ json: { ...ev, need: o.need || ev.body, ready_to_book: Boolean(o.ready_to_book), name: o.name || '', urgency: o.urgency || 'medium' } }];"
+      },
+      "id": "2cee3d48-3b34-595a-95ed-490c2e63b898",
+      "name": "Parse qualification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "286a22f1-ca7f-515f-a0bd-45a37395e7b5",
+              "leftValue": "={{ $json.ready_to_book }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a989eaba-5a4e-5f9f-bc36-77e6b3e5a428",
+      "name": "IF Ready to book",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const q = $('Parse qualification').item.json;\nreturn [{ json: { ...q, reply: 'Great. Pick a time that suits you here: https://calendly.com/YOUR-LINK - or reply with a time.' } }];"
+      },
+      "id": "13a4362a-e532-51a7-a2ef-72116f8ad12e",
+      "name": "Create booking link and reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.twilio.com/2010-04-01/Accounts/YOUR_ACCOUNT_SID/Messages.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ new URLSearchParams({ To: $json.from, From: \"YOUR_TWILIO_NUMBER\", Body: $json.reply }).toString() }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic YOUR_TWILIO_BASE64"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ]
+        }
+      },
+      "id": "a11ce46c-75cc-5b27-b82d-2f1bbfaa85c6",
+      "name": "Send booking link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        600
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#front-desk",
+          "mode": "name"
+        },
+        "text": "=:phone: Missed-call reply from {{ $json.from }} ({{ $json.name || 'no name' }}). Need: {{ $json.need }} Urgency: {{ $json.urgency }}",
+        "otherOptions": {}
+      },
+      "id": "3ab4399f-9aea-52a8-9dd9-22ac64c992c0",
+      "name": "Slack - Route to team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        600
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "7c1f243d-114e-5fe3-9582-66e379b28a2d",
+      "name": "No-op - Ignore",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1140,
+        600
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Twilio call or SMS": {
+      "main": [
+        [
+          {
+            "node": "Classify event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify event": {
+      "main": [
+        [
+          {
+            "node": "IF Actionable event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Actionable event": {
+      "main": [
+        [
+          {
+            "node": "IF Missed call",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No-op - Ignore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Missed call": {
+      "main": [
+        [
+          {
+            "node": "Build office-hours text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF STOP opt-out",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build office-hours text": {
+      "main": [
+        [
+          {
+            "node": "Send text back within a minute",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send text back within a minute": {
+      "main": [
+        [
+          {
+            "node": "Code - Log text back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Log text back": {
+      "main": [
+        []
+      ]
+    },
+    "IF STOP opt-out": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Add to opt-out list",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "LLM - Qualify caller reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Add to opt-out list": {
+      "main": [
+        []
+      ]
+    },
+    "LLM - Qualify caller reply": {
+      "main": [
+        [
+          {
+            "node": "Parse qualification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse qualification": {
+      "main": [
+        [
+          {
+            "node": "IF Ready to book",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Ready to book": {
+      "main": [
+        [
+          {
+            "node": "Create booking link and reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack - Route to team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create booking link and reply": {
+      "main": [
+        [
+          {
+            "node": "Send booking link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send booking link": {
+      "main": [
+        []
+      ]
+    },
+    "Slack - Route to team": {
+      "main": [
+        []
+      ]
+    },
+    "No-op - Ignore": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

@@ -1,0 +1,346 @@
+{
+  "name": "Comment-to-DM lead magnet",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Comment-to-DM lead magnet\n\nSafety: hourly (max 25) and daily (max 100) send caps are enforced in code before any DM. Each user gets one DM per campaign.\n\n**Setup:** Connect your Instagram Graph API token and page ID in the HTTP nodes, and the webhook to your comment listener. Set the keyword, resource link and caps in 'Check keyword and caps'.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "8f619fbf-d290-5bcb-bbd9-5d3e0caf7ea2",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "comment-webhook",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "43d7b1e4-4b0d-598a-9703-9b6155767951",
+      "name": "Webhook - New comment",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "f3d3e2d4-46b2-52df-9dd8-38da5dcb9265"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nreturn [{ json: { comment_id: b.comment_id || b.id, post_id: b.post_id || b.media_id, user_id: b.user_id || b.from?.id, username: b.username || b.from?.username || '', text: String(b.text || b.message || '').trim(), campaign: b.campaign || 'default', received_at: new Date().toISOString() } }];"
+      },
+      "id": "89bb053d-49df-534f-b524-763cf73c9597",
+      "name": "Normalise comment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const c = $input.item.json;\nconst keyword = 'GUIDE'; // change this\nconst resourceUrl = 'https://your-site.example/free-guide';\nconst caps = { hourly: 25, daily: 100 };\nconst store = $getWorkflowStaticData('global');\nstore.sentUsers = store.sentUsers || {};\nstore.hourBucket = store.hourBucket || {};\nstore.dayBucket = store.dayBucket || {};\nconst hourKey = c.received_at.slice(0, 13);\nconst dayKey = c.received_at.slice(0, 10);\nstore.hourBucket[hourKey] = store.hourBucket[hourKey] || 0;\nstore.dayBucket[dayKey] = store.dayBucket[dayKey] || 0;\nconst key = c.user_id + '|' + c.campaign;\nconst matches = c.text.toLowerCase().includes(keyword.toLowerCase());\nconst alreadySent = Boolean(store.sentUsers[key]);\nconst overCap = store.hourBucket[hourKey] >= caps.hourly || store.dayBucket[dayKey] >= caps.daily;\nreturn [{ json: { ...c, keyword, resource_url: resourceUrl, matches, already_sent: alreadySent, over_cap: overCap, dm_allowed: matches && !alreadySent && !overCap } }];"
+      },
+      "id": "7d67d41a-82e7-5a6f-9f05-749c0ecf6290",
+      "name": "Check keyword and caps",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "73d566cd-a738-5142-8996-1fcd22d13998",
+                    "leftValue": "={{ $json.dm_allowed }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "send_dm"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "03c99bfa-3828-5151-8cae-23ef08df183d",
+                    "leftValue": "={{ $json.over_cap }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "over_cap"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "69280f59-356d-5062-aa2f-418bb3e6d883",
+      "name": "Route comment",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Lead Magnet Leads",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Username": "={{ $json.username }}",
+            "User ID": "={{ $json.user_id }}",
+            "Post": "={{ $json.post_id }}",
+            "Campaign": "={{ $json.campaign }}",
+            "Received": "={{ $json.received_at }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "eec84096-6ea3-5e9c-8d85-619fe4c5cf44",
+      "name": "Sheets - Add lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.facebook.com/v20.0/me/messages",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ recipient: { comment_id: $json.comment_id }, message: { text: \"Here is your free guide: \" + $json.resource_url + \" - reply STOP if you do not want more messages.\" } }) }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "access_token",
+              "value": "YOUR_INSTAGRAM_PAGE_TOKEN"
+            }
+          ]
+        }
+      },
+      "id": "f2be7996-1cc3-5731-abb0-a2a03160651c",
+      "name": "Instagram - Send DM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const c = $('Check keyword and caps').item.json;\nconst store = $getWorkflowStaticData('global');\nconst hourKey = c.received_at.slice(0, 13);\nconst dayKey = c.received_at.slice(0, 10);\nstore.hourBucket[hourKey] = (store.hourBucket[hourKey] || 0) + 1;\nstore.dayBucket[dayKey] = (store.dayBucket[dayKey] || 0) + 1;\nstore.sentUsers[c.user_id + '|' + c.campaign] = c.received_at;\nreturn [{ json: { ...c, dm_sent: true } }];"
+      },
+      "id": "5f8388db-18e1-5fd5-98d5-b45a42cbf6e0",
+      "name": "Code - Mark DM sent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#marketing",
+          "mode": "name"
+        },
+        "text": "=DM cap reached. {{ $json.username }} commented the keyword but was not messaged. Check the queue and raise the cap if it is safe.",
+        "otherOptions": {}
+      },
+      "id": "e729c3cf-f35d-5fd7-abe8-d5abd6f35a4c",
+      "name": "Slack - Cap reached notice",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "843146ad-ad29-566b-8701-81422a4d71d6",
+      "name": "No-op - Ignore comment",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - New comment": {
+      "main": [
+        [
+          {
+            "node": "Normalise comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise comment": {
+      "main": [
+        [
+          {
+            "node": "Check keyword and caps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check keyword and caps": {
+      "main": [
+        [
+          {
+            "node": "Route comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route comment": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Add lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack - Cap reached notice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No-op - Ignore comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Add lead": {
+      "main": [
+        [
+          {
+            "node": "Instagram - Send DM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Instagram - Send DM": {
+      "main": [
+        [
+          {
+            "node": "Code - Mark DM sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Mark DM sent": {
+      "main": [
+        []
+      ]
+    },
+    "Slack - Cap reached notice": {
+      "main": [
+        []
+      ]
+    },
+    "No-op - Ignore comment": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

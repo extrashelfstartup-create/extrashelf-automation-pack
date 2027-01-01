@@ -1,0 +1,305 @@
+{
+  "name": "Content idea mining",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Content idea mining\n\nSafety: every topic quotes a real customer line. Code checks the quote exists in the source data; topics without a verified quote are dropped.\n\n**Setup:** Connect Google Sheets (or HTTP sources) with comments and call notes, Zendesk for tickets, Notion, Slack and OpenAI. Run weekly on Monday 8am.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "48bcc269-25b6-593c-9d1d-51cd03c8d5b4",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": 1,
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "6ba72aff-6543-5b5e-8640-de89350bdc49",
+      "name": "Schedule - Mondays 8am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_INPUTS_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Customer Inputs",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "252ec555-7830-524d-a647-39e2df491600",
+      "name": "Sheets - Read comments and call notes",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://your-company.zendesk.com/api/v2/tickets.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "closed"
+            },
+            {
+              "name": "sort_by",
+              "value": "updated_at"
+            },
+            {
+              "name": "sort_order",
+              "value": "desc"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_ZENDESK_TOKEN"
+            }
+          ]
+        }
+      },
+      "id": "7716eee3-3cb1-5419-b4d3-96d92e745c51",
+      "name": "Zendesk - Get recent tickets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $('Sheets - Read comments and call notes').all().map(i => i.json);\nconst tickets = ($('Zendesk - Get recent tickets').item.json.tickets || []).slice(0, 60);\nconst lines = [];\nrows.forEach(r => { const t = r.text || r.comment || r.note || ''; if (t.length > 20) lines.push({ source: r.source || 'sheet', text: String(t).slice(0, 500) }); });\ntickets.forEach(t => { if (t.subject || t.description) lines.push({ source: 'zendesk ticket ' + t.id, text: (t.subject + ': ' + (t.description || '')).slice(0, 500) }); });\nconst merged = lines.slice(0, 150);\nif (!merged.length) return [];\nreturn [{ json: { inputs: merged } }];"
+      },
+      "id": "a72b8a51-a0e4-5e1a-af20-658bc20558ff",
+      "name": "Combine customer words",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are a content strategist. Cluster these real customer questions and complaints into themes. Pick the 10 best content topics ranked by how often and how urgently customers raise them. For each topic return the exact customer wording as quote and its source. Return ONLY JSON: {\"topics\": [{\"rank\": number, \"topic\": string, \"intent\": string, \"quote\": string, \"source\": string}]}. Quotes must be copied word for word from the inputs.",
+              "role": "system"
+            },
+            {
+              "content": "Customer inputs: {{ JSON.stringify($json.inputs) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "ccea582d-8cad-518f-a223-3815d72273ab",
+      "name": "LLM - Cluster and rank ten topics",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const inputs = $('Combine customer words').item.json.inputs;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst corpus = inputs.map(i => (i.text || '').toLowerCase()).join(' \\n ');\nconst topics = (o.topics || []).filter(t => t.quote && t.topic).filter(t => {\n  const q = String(t.quote).toLowerCase().replace(/[\"'.]+/g, '').trim().slice(0, 40);\n  return q.length > 10 && corpus.replace(/[\"'.]+/g, '').includes(q);\n}).slice(0, 10).map((t, i) => ({ rank: i + 1, topic: t.topic, intent: t.intent || '', quote: t.quote, source: t.source || '' }));\nconst md = ['# Ten content topics from real customer words', ''].concat(topics.map(t => t.rank + '. **' + t.topic + '** (' + t.intent + ')\\n   > \"' + t.quote + '\" - ' + t.source)).join('\\n');\nreturn [{ json: { topics, count: topics.length, markdown: md } }];"
+      },
+      "id": "c4def3df-d85f-5301-b095-b702571c4d07",
+      "name": "Verify quotes against source lines",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "page",
+        "operation": "create",
+        "databaseId": {
+          "__rl": true,
+          "value": "YOUR_NOTION_DATABASE_ID",
+          "mode": "id"
+        },
+        "title": "=Weekly content ideas - top {{ $json.count }}",
+        "propertiesUi": {},
+        "content": "={{ $json.markdown }}"
+      },
+      "id": "f27d3808-a498-5d1c-a800-6b068bb23d67",
+      "name": "Notion - Save ranked topics",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#marketing",
+          "mode": "name"
+        },
+        "text": "=Weekly content ideas are ready on Notion ({{ $json.count }} topics, each with a real customer quote).\n{{ $json.markdown.slice(0, 1200) }}",
+        "otherOptions": {}
+      },
+      "id": "867aef69-ba71-5bdb-a045-16fc17004010",
+      "name": "Slack - Post weekly ideas",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Mondays 8am": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Read comments and call notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Read comments and call notes": {
+      "main": [
+        [
+          {
+            "node": "Zendesk - Get recent tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Zendesk - Get recent tickets": {
+      "main": [
+        [
+          {
+            "node": "Combine customer words",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Combine customer words": {
+      "main": [
+        [
+          {
+            "node": "LLM - Cluster and rank ten topics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Cluster and rank ten topics": {
+      "main": [
+        [
+          {
+            "node": "Verify quotes against source lines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify quotes against source lines": {
+      "main": [
+        [
+          {
+            "node": "Notion - Save ranked topics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion - Save ranked topics": {
+      "main": [
+        [
+          {
+            "node": "Slack - Post weekly ideas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Post weekly ideas": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

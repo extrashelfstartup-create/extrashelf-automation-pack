@@ -1,0 +1,620 @@
+{
+  "name": "After-hours voice agent",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## After-hours voice agent\n\nSafety: emergencies forward to a real phone number immediately. Confirmations depend on API success. Owner gets a summary of every call.\n\n**Setup:** Point your Twilio voice webhook to the workflow URL. Set the on-call phone number and business hours in the Code nodes. Connect Twilio, Zendesk, Slack and OpenAI.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "0f7e871d-d410-52e7-be72-3151c2e1ccc1",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "voice-call",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "c92efee6-f0dd-5977-94ca-f8682aa1a657",
+      "name": "Webhook - Incoming voice call",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "fe262fa1-5aed-599b-8754-595f7c827e75"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nconst now = new Date();\nconst hour = now.getHours(); const day = now.getDay();\nconst open = day >= 1 && day <= 5 && hour >= 9 && hour < 17;\nreturn [{ json: { call_sid: b.CallSid || b.call_id || null, from: b.From || b.from || '', recording_url: b.RecordingUrl || b.recording_url || '', open, received_at: now.toISOString() } }];"
+      },
+      "id": "339baf92-f0b7-53bd-8e06-b0b76eea8323",
+      "name": "Check business hours",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "7227ab12-c8ce-5cd8-a2a5-f239f751363a",
+              "leftValue": "={{ $json.open }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f975b5df-1769-5496-ad4a-783419f6e8cd",
+      "name": "IF After hours",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.twilio.com/2010-04-01/Accounts/YOUR_ACCOUNT_SID/Calls/{{ $json.call_sid }}.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ new URLSearchParams({ Twiml: \"<Response><Say voice=\\\"alice\\\">Thanks for calling. We are closed right now. Please say your name, what you need, and how urgent it is after the tone.</Say><Record maxLength=\\\"90\\\" playBeep=\\\"true\\\" action=\\\"https://your-n8n.example/webhook/voice-capture-done\\\" /></Response>\" }).toString() }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic YOUR_TWILIO_BASE64"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ]
+        }
+      },
+      "id": "dbd90623-2d92-5c4a-8164-c85a77528a32",
+      "name": "Twilio - Play greeting and record",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "amount": 20,
+        "unit": "seconds"
+      },
+      "id": "05c55bd3-76a5-5bf1-bfc0-e72cf703614d",
+      "name": "Wait - For recording",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-transcriber.example/v1/transcribe",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ audio_url: $(\"Check business hours\").item.json.recording_url }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_TRANSCRIBE_API_KEY"
+            }
+          ]
+        }
+      },
+      "id": "bbd07764-6c4d-5bad-8129-666e459a58e8",
+      "name": "Transcribe recording",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You triage an after-hours phone message. Return ONLY JSON: {\"name\": string or null, \"need\": string, \"urgency\": \"low\"|\"medium\"|\"high\", \"emergency\": boolean, \"summary\": string}. Set emergency=true only for danger to life, safety, flooding, fire, security breach, or a service outage blocking the caller. Do not invent.",
+              "role": "system"
+            },
+            {
+              "content": "Transcript: {{ $json.transcript || $json.text || JSON.stringify($json) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "a312e959-0c61-5f0d-922c-efa67236f26f",
+      "name": "LLM - Extract caller details",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        760,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const call = $('Check business hours').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nreturn [{ json: { ...call, name: o.name || 'Unknown caller', need: o.need || 'Caller left a message', urgency: o.urgency || 'medium', emergency: Boolean(o.emergency), summary: o.summary || '' } }];"
+      },
+      "id": "f66780fc-03bb-5037-b7fe-4121572077ff",
+      "name": "Parse caller details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "b4ab4678-9fce-5625-991f-09f736b895ae",
+              "leftValue": "={{ $json.emergency }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b5e3c919-acaf-5d09-9e58-512f3500bba9",
+      "name": "IF Emergency",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.twilio.com/2010-04-01/Accounts/YOUR_ACCOUNT_SID/Calls/{{ $json.call_sid }}.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ new URLSearchParams({ Twiml: \"<Response><Say>This sounds urgent. I am connecting you to the on-call team now.</Say><Dial>+15550001111</Dial></Response>\" }).toString() }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic YOUR_TWILIO_BASE64"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ]
+        }
+      },
+      "id": "29dcfa6c-b2e6-5598-a3c1-feeddb9413d8",
+      "name": "Twilio - Forward to on-call phone",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#on-call",
+          "mode": "name"
+        },
+        "text": "=:siren: EMERGENCY call forwarded to on-call phone. Caller: {{ $json.name }} ({{ $json.from }}). Need: {{ $json.need }}. Summary: {{ $json.summary }}",
+        "otherOptions": {}
+      },
+      "id": "6fce4d59-118a-5527-bdc4-5e85fad4b8be",
+      "name": "Slack - Alert on-call",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-company.zendesk.com/api/v2/tickets.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ticket: { subject: \"After-hours call: \" + $json.need, comment: { body: \"Caller: \" + $json.name + \"\\nPhone: \" + $json.from + \"\\nUrgency: \" + $json.urgency + \"\\nSummary: \" + $json.summary }, tags: [\"after-hours\", \"voice\"] } }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_ZENDESK_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "359652f2-d0e7-54aa-83a4-877fedfb9726",
+      "name": "Create ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const call = $('Parse caller details').item.json;\nconst ok = Boolean($json.ticket || $json.id);\nreturn [{ json: { ...call, ticket_created: ok, ticket_id: $json.ticket?.id || $json.id || null } }];"
+      },
+      "id": "44a3bd22-59f3-5385-8303-d5dcc0b6553c",
+      "name": "Code - Ticket result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.twilio.com/2010-04-01/Accounts/YOUR_ACCOUNT_SID/Messages.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ new URLSearchParams({ To: $json.from, From: \"YOUR_TWILIO_NUMBER\", Body: \"Thanks \" + $json.name + \". \" + ($json.ticket_created ? \"We logged your request (ticket \" + $json.ticket_id + \"). \" : \"\") + \"The team will call you back on the next business day. Reply STOP to opt out.\" }).toString() }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic YOUR_TWILIO_BASE64"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ]
+        }
+      },
+      "id": "24523103-d6cd-58bd-9dda-460fea8c6c27",
+      "name": "Twilio - Send caller confirmation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        600
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#owner",
+          "mode": "name"
+        },
+        "text": "=:telephone_receiver: After-hours call from {{ $json.name }} ({{ $json.from }}). Need: {{ $json.need }} Urgency: {{ $json.urgency }} Ticket: {{ $json.ticket_created ? $json.ticket_id : 'not created' }} Summary: {{ $json.summary }}",
+        "otherOptions": {}
+      },
+      "id": "7bc43479-4d42-5312-8a83-8c670926bae0",
+      "name": "Slack - Owner summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.twilio.com/2010-04-01/Accounts/YOUR_ACCOUNT_SID/Calls/{{ $json.call_sid }}.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ new URLSearchParams({ Twiml: \"<Response><Say>Connecting you to our office.</Say><Dial>+15550002222</Dial></Response>\" }).toString() }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic YOUR_TWILIO_BASE64"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ]
+        }
+      },
+      "id": "13c43cc7-c707-5269-8d76-8822c5e5b2bc",
+      "name": "Twilio - Forward to office",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        600
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    }
+  ],
+  "connections": {
+    "Webhook - Incoming voice call": {
+      "main": [
+        [
+          {
+            "node": "Check business hours",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check business hours": {
+      "main": [
+        [
+          {
+            "node": "IF After hours",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF After hours": {
+      "main": [
+        [
+          {
+            "node": "Twilio - Play greeting and record",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Twilio - Forward to office",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio - Play greeting and record": {
+      "main": [
+        [
+          {
+            "node": "Wait - For recording",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait - For recording": {
+      "main": [
+        [
+          {
+            "node": "Transcribe recording",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe recording": {
+      "main": [
+        [
+          {
+            "node": "LLM - Extract caller details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Extract caller details": {
+      "main": [
+        [
+          {
+            "node": "Parse caller details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse caller details": {
+      "main": [
+        [
+          {
+            "node": "IF Emergency",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Emergency": {
+      "main": [
+        [
+          {
+            "node": "Twilio - Forward to on-call phone",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio - Forward to on-call phone": {
+      "main": [
+        [
+          {
+            "node": "Slack - Alert on-call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Alert on-call": {
+      "main": [
+        []
+      ]
+    },
+    "Create ticket": {
+      "main": [
+        [
+          {
+            "node": "Code - Ticket result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Ticket result": {
+      "main": [
+        [
+          {
+            "node": "Twilio - Send caller confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio - Send caller confirmation": {
+      "main": [
+        [
+          {
+            "node": "Slack - Owner summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Owner summary": {
+      "main": [
+        []
+      ]
+    },
+    "Twilio - Forward to office": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

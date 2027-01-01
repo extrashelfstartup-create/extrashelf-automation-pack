@@ -1,0 +1,332 @@
+{
+  "name": "Long video to short clips",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Long video to short clips\n\nSafety: clips land in a review sheet for a human to pick. No auto-posting. ffmpeg only runs on validated timestamps inside the video length.\n\n**Setup:** Needs an n8n host with ffmpeg installed. Set your transcription API key, video folder and output folder. Connect Google Sheets and OpenAI. Send {video_url, duration_sec, title} to the webhook.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "8ecacc78-9d52-5ab8-816e-e02605bce398",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "new-video",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "26142d8c-3911-52aa-9eed-93e95b22b838",
+      "name": "Webhook - New long video",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "9de9fc48-9c8e-5aaf-b68c-af232e867fb5"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nreturn [{ json: { video_url: b.video_url || b.url, duration_sec: Number(b.duration_sec || b.duration || 0), title: b.title || 'Untitled video', source_id: b.id || Date.now() } }];"
+      },
+      "id": "797e70db-b103-53ae-ba07-f266a2254470",
+      "name": "Normalise video payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-transcriber.example/v1/transcribe",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ audio_url: $json.video_url, timestamps: true, format: \"verbose_json\" }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_TRANSCRIBE_API_KEY"
+            }
+          ]
+        }
+      },
+      "id": "ca617e59-b8d7-5038-9c7b-45d8a6ac988b",
+      "name": "Transcribe video",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are a short-form video editor. Pick 5 to 10 self-contained, useful or surprising moments from the timestamped transcript. Each clip must be 20-60 seconds and start and end at sentence boundaries. Return ONLY JSON: {\"clips\": [{\"start\": number (seconds), \"end\": number, \"hook\": string, \"caption\": string, \"reason\": string}]}. Never exceed the video duration.",
+              "role": "system"
+            },
+            {
+              "content": "Video duration: {{ $('Normalise video payload').item.json.duration_sec }} seconds\nTranscript: {{ JSON.stringify($json.segments || $json.transcript || $json) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "b619bfda-a0ca-5b2b-a752-aca8a839bf0f",
+      "name": "LLM - Pick 5 to 10 moments",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const v = $('Normalise video payload').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst clips = (o.clips || []).filter(c => Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start + 15 && c.end - c.start <= 75 && c.end <= v.duration_sec + 1).slice(0, 10);\nreturn clips.map((c, i) => ({ json: { ...v, clip_no: i + 1, start: c.start, end: c.end, hook: c.hook, caption: c.caption } }));"
+      },
+      "id": "9f524740-9159-55b2-b522-7c59d68cefa8",
+      "name": "Validate clip timestamps",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "For this short clip write post copy for four platforms. Keep each platform's style: X short with hashtags, LinkedIn professional insight, Instagram hook plus line breaks and hashtags, TikTok punchy spoken hook. Return ONLY JSON: {\"x\": string, \"linkedin\": string, \"instagram\": string, \"tiktok\": string}.",
+              "role": "system"
+            },
+            {
+              "content": "Video: {{ $json.title }}\nClip hook: {{ $json.hook }}\nClip caption: {{ $json.caption }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "b3d7c489-5ded-540a-92e6-df40b0f9474e",
+      "name": "LLM - Write platform post copy",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        380,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const c = $('Validate clip timestamps').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet copy = {}; try { copy = JSON.parse(raw); } catch (e) { copy = {}; }\nconst file = '/data/clips/clip-' + c.source_id + '-' + c.clip_no + '.mp4';\nreturn [{ json: { ...c, file, copy_x: copy.x || '', copy_linkedin: copy.linkedin || '', copy_instagram: copy.instagram || '', copy_tiktok: copy.tiktok || '' } }];"
+      },
+      "id": "e1dfa366-5e83-5810-b396-6468957189a3",
+      "name": "Prepare clip and copy",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "command": "ffmpeg -y -ss {{ $json.start }} -to {{ $json.end }} -i \"{{ $json.video_url }}\" -c:v libx264 -c:a aac \"{{ $json.file }}\""
+      },
+      "id": "0ec2956c-ff56-5ed1-8f7e-20c6489b2e7e",
+      "name": "Execute command",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Clip Review",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Video": "={{ $json.title }}",
+            "Clip": "={{ $json.clip_no }}",
+            "Start": "={{ $json.start }}",
+            "End": "={{ $json.end }}",
+            "Hook": "={{ $json.hook }}",
+            "File": "={{ $json.file }}",
+            "Caption": "={{ $json.caption }}",
+            "X copy": "={{ $json.copy_x }}",
+            "LinkedIn copy": "={{ $json.copy_linkedin }}",
+            "Instagram copy": "={{ $json.copy_instagram }}",
+            "TikTok copy": "={{ $json.copy_tiktok }}",
+            "Status": "needs human pick"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "1d29c0df-97d9-5315-a9a5-d37a85e8cc55",
+      "name": "Sheets - Add clip to review board",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        0,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - New long video": {
+      "main": [
+        [
+          {
+            "node": "Normalise video payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise video payload": {
+      "main": [
+        [
+          {
+            "node": "Transcribe video",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe video": {
+      "main": [
+        [
+          {
+            "node": "LLM - Pick 5 to 10 moments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Pick 5 to 10 moments": {
+      "main": [
+        [
+          {
+            "node": "Validate clip timestamps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate clip timestamps": {
+      "main": [
+        [
+          {
+            "node": "LLM - Write platform post copy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Write platform post copy": {
+      "main": [
+        [
+          {
+            "node": "Prepare clip and copy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare clip and copy": {
+      "main": [
+        [
+          {
+            "node": "Execute command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute command": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Add clip to review board",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Add clip to review board": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

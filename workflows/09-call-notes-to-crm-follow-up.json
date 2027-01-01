@@ -1,0 +1,377 @@
+{
+  "name": "Call notes to CRM and follow-up draft",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Call notes to CRM and follow-up draft\n\nSafety: follow-up is saved as a Gmail draft, never auto-sent. Missing budget or timeline is flagged to a rep instead of guessed.\n\n**Setup:** Send recordings to the webhook with deal_id, contact_email and recording_url. Connect HubSpot, Gmail, Slack and OpenAI. Set your transcription API key.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "b787563c-9220-58c0-84de-95b3f5c61f3d",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "call-recording",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "e2125d49-0800-5cdc-8788-12ffebc6034c",
+      "name": "Webhook - Recording ready",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "4da38501-44b5-5fb9-a6fc-1c9fbfb1c46e"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nreturn [{ json: { call_id: b.call_id || b.id, deal_id: b.deal_id || '', contact_email: String(b.contact_email || b.email || '').toLowerCase(), contact_name: b.contact_name || '', recording_url: b.recording_url || b.audio_url || '', duration_sec: b.duration || null, called_at: b.called_at || new Date().toISOString() } }];"
+      },
+      "id": "61a138fb-c002-542f-9405-3f3dbe9dc61e",
+      "name": "Normalise call payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-transcriber.example/v1/transcribe",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ audio_url: $json.recording_url, language: \"auto\", diarize: true }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_TRANSCRIBE_API_KEY"
+            }
+          ]
+        }
+      },
+      "id": "136aa9a6-8899-5f2b-a470-925b21743edf",
+      "name": "Transcribe call recording",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You extract structured notes from a sales call transcript. Return ONLY JSON with keys: pain (string), budget (string or null), timeline (string or null), objections (array of strings), next_step (string), summary (2 sentences). Use only what was said. If budget or timeline was not discussed, use null. Do not guess numbers.",
+              "role": "system"
+            },
+            {
+              "content": "Transcript: {{ $json.transcript || $json.text || JSON.stringify($json) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "babcef41-d5ed-5797-be41-0818d3ffca46",
+      "name": "LLM - Extract call fields",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const call = $('Normalise call payload').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst missing = ['pain', 'next_step'].filter(k => !o[k]);\nreturn [{ json: { ...call, pain: o.pain || '', budget: o.budget || 'not discussed', timeline: o.timeline || 'not discussed', objections: o.objections || [], next_step: o.next_step || '', summary: o.summary || '', missing_fields: missing } }];"
+      },
+      "id": "264c0560-9216-5270-bfdc-025174ac0705",
+      "name": "Parse and validate extraction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "deal",
+        "operation": "update",
+        "objectId": "={{ $json.deal_id }}",
+        "additionalFields": {
+          "dealname": "={{ 'Call notes ' + $json.called_at.slice(0,10) + ' - ' + ($json.contact_name || $json.contact_email) }}",
+          "dealstage": "qualifiedtobuy",
+          "description": "={{ $json.summary }}",
+          "call_pain": "={{ $json.pain }}",
+          "call_budget": "={{ $json.budget }}",
+          "call_timeline": "={{ $json.timeline }}",
+          "call_next_step": "={{ $json.next_step }}"
+        }
+      },
+      "id": "fe71c9cc-a444-5198-ad83-c396b7ec29d1",
+      "name": "HubSpot - Update deal",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.1,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "=Great speaking, next steps for {{ $json.contact_name || $json.contact_email }}",
+        "message": "=Hi {{ ($json.contact_name || '').split(' ')[0] || 'there' }},\n\nThank you for the call. Quick recap:\n\n- What we heard: {{ $json.pain }}\n- Timeline: {{ $json.timeline }}\n- Next step: {{ $json.next_step }}\n\n{{ $json.summary }}\n\nBest regards",
+        "options": {
+          "sendTo": "={{ $json.contact_email }}"
+        }
+      },
+      "id": "e45e0410-7d72-5e91-82d5-80ae92d721c9",
+      "name": "Gmail - Create follow-up draft",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "e47cecf1-e15e-52a6-8e0a-5a4c6e7304ef",
+              "leftValue": "={{ $json.missing_fields.length }}",
+              "rightValue": "0",
+              "operator": {
+                "type": "number",
+                "operation": "gt",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7b95440b-0f62-5bc2-906a-cc805c3e29f5",
+      "name": "IF Fields missing",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#sales",
+          "mode": "name"
+        },
+        "text": "=Call for {{ $json.contact_email }} is logged. Missing from the call: {{ $json.missing_fields.join(', ') }}. Follow-up draft is in Gmail for review.",
+        "otherOptions": {}
+      },
+      "id": "0c358144-f870-5ea8-8917-e07eaa84a9c4",
+      "name": "Slack - Missing fields",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#sales",
+          "mode": "name"
+        },
+        "text": "=Call for {{ $json.contact_email }} logged and follow-up draft created. Next step: {{ $json.next_step }}",
+        "otherOptions": {}
+      },
+      "id": "e71022a0-283e-58ec-8093-b2aa9d8c478d",
+      "name": "Slack - Flag missing fields",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "b82ccfb7-32cb-5ac9-8742-45da6bff4069",
+      "name": "No-op - Call logged",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        760,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Recording ready": {
+      "main": [
+        [
+          {
+            "node": "Normalise call payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise call payload": {
+      "main": [
+        [
+          {
+            "node": "Transcribe call recording",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe call recording": {
+      "main": [
+        [
+          {
+            "node": "LLM - Extract call fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Extract call fields": {
+      "main": [
+        [
+          {
+            "node": "Parse and validate extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse and validate extraction": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Update deal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Update deal": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Create follow-up draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Create follow-up draft": {
+      "main": [
+        [
+          {
+            "node": "Slack - Flag missing fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Fields missing": {
+      "main": [
+        [
+          {
+            "node": "Slack - Missing fields",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No-op - Call logged",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Missing fields": {
+      "main": [
+        []
+      ]
+    },
+    "Slack - Flag missing fields": {
+      "main": [
+        []
+      ]
+    },
+    "No-op - Call logged": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

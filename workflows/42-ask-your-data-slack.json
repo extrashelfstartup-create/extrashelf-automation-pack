@@ -1,0 +1,375 @@
+{
+  "name": "Ask-your-data in Slack",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Ask-your-data in Slack\n\nSafety: read-only replicas and credentials only. A guard allows one SELECT statement, blocks all write keywords and adds a 200 row limit.\n\n**Setup:** Connect Slack, OpenAI and Postgres (read-only replica credential). Paste your schema summary in the LLM prompt. Point Slack Events to the webhook.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "a501233a-dff4-51bf-84ff-fc6f318dcc16",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "slack-ask",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "93001fb5-f0f2-5df1-aa50-23572c22d701",
+      "name": "Webhook - Slack question",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "5f2beb38-3f01-5e43-b22e-6ab8b137b173"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nif (b.type === 'url_verification') return [{ json: { ignore: true, challenge: b.challenge } }];\nconst e = b.event || b;\nif (e.bot_id || !e.text || !e.user) return [{ json: { ignore: true } }];\nreturn [{ json: { ignore: false, question: String(e.text).replace(/<@[^>]+>/g, '').trim(), channel: e.channel, thread_ts: e.thread_ts || e.ts } }];"
+      },
+      "id": "0d42b7f2-b121-5c83-bfb3-ebcd3e9c8e14",
+      "name": "Parse Slack question",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "65e78b29-76ae-59ae-97bd-13897295dbcf",
+              "leftValue": "={{ $json.ignore }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c43e79b3-99d8-5ab0-836a-a728ba191255",
+      "name": "IF Real question",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are a data analyst. Write ONE PostgreSQL SELECT query that answers the user's question using only the tables and columns in this schema. Never write INSERT, UPDATE, DELETE, DROP, ALTER, CREATE, TRUNCATE or GRANT. Return ONLY JSON: {\"sql\": string, \"explanation\": string}. Schema: orders(id, created_at, total_usd, channel, status), customers(id, created_at, plan, country), tickets(id, created_at, status, sentiment), subscriptions(id, customer_id, mrr_usd, status, started_at, cancelled_at).",
+              "role": "system"
+            },
+            {
+              "content": "Question: {{ $json.question }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "3aed6598-063e-5c4d-b0e6-0318029da3b1",
+      "name": "LLM - Write SQL query",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const q = $('Parse Slack question').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nlet sql = String(o.sql || '').trim().replace(/;\\s*$/, '');\nconst blocked = /\\b(insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|call|execute|merge|vacuum)\\b/i;\nconst safe = sql.length > 5 && /^(select|with)\\b/i.test(sql) && !blocked.test(sql) && !sql.includes(';');\nif (safe && !/\\blimit\\b/i.test(sql)) sql = sql + ' LIMIT 200';\nreturn [{ json: { ...q, sql, explanation: o.explanation || '', safe } }];"
+      },
+      "id": "41ff378c-58e0-5fb4-a471-94780c4973a3",
+      "name": "Parse and guard SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "9fac841c-de2c-5a3c-839c-590dddd25260",
+              "leftValue": "={{ $json.safe }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "fd5fb414-402a-5d63-86d4-7294b943481b",
+      "name": "IF Query is safe",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}",
+        "options": {}
+      },
+      "id": "3211be32-3e77-5483-b83e-1424a78bf40e",
+      "name": "Postgres - Run read-only query",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const q = $('Parse and guard SQL').item.json;\nconst rows = $input.all().map(i => i.json);\nconst first = rows[0] || {};\nconst keys = Object.keys(first);\nlet answer = 'No rows returned.';\nif (rows.length === 1 && keys.length === 1) answer = keys[0] + ' = ' + first[keys[0]];\nelse if (rows.length) answer = 'Top result: ' + JSON.stringify(first) + ' (' + rows.length + ' rows)';\nconst reply = 'Answer: ' + answer + '\\nQuery used:\\n```' + q.sql + '```' + (q.explanation ? '\\n' + q.explanation : '');\nreturn [{ json: { ...q, row_count: rows.length, answer, slack_reply: reply } }];"
+      },
+      "id": "1e89e9dc-e9af-5012-a398-5e7a0b1a3868",
+      "name": "Build answer with number and SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $json.channel }}",
+          "mode": "name"
+        },
+        "text": "={{ $json.slack_reply }}",
+        "otherOptions": {}
+      },
+      "id": "abf1f335-f9b4-56b5-a23e-b057975f09da",
+      "name": "Slack - Reply with answer and query",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $json.channel }}",
+          "mode": "name"
+        },
+        "text": "=I cannot run that query. Only one read-only SELECT statement is allowed on the replica. Question: {{ $json.question }}",
+        "otherOptions": {}
+      },
+      "id": "cb352c6b-6956-5e36-955d-345c0babf387",
+      "name": "Slack - Refuse unsafe query",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ challenge: $json.challenge }) }}",
+        "options": {}
+      },
+      "id": "5fc107b8-da0f-5018-81f2-c8afd47f1450",
+      "name": "Respond - URL verification",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        760,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Slack question": {
+      "main": [
+        [
+          {
+            "node": "Parse Slack question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Slack question": {
+      "main": [
+        [
+          {
+            "node": "IF Real question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Real question": {
+      "main": [
+        [
+          {
+            "node": "LLM - Write SQL query",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - URL verification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Write SQL query": {
+      "main": [
+        [
+          {
+            "node": "Parse and guard SQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse and guard SQL": {
+      "main": [
+        [
+          {
+            "node": "IF Query is safe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Query is safe": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Run read-only query",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack - Refuse unsafe query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres - Run read-only query": {
+      "main": [
+        [
+          {
+            "node": "Build answer with number and SQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build answer with number and SQL": {
+      "main": [
+        [
+          {
+            "node": "Slack - Reply with answer and query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Reply with answer and query": {
+      "main": [
+        []
+      ]
+    },
+    "Slack - Refuse unsafe query": {
+      "main": [
+        []
+      ]
+    },
+    "Respond - URL verification": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

@@ -1,0 +1,429 @@
+{
+  "name": "KPI dashboard feed",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## KPI dashboard feed\n\nSafety: row counts are compared with yesterday. A change over 20% raises a Slack alert before anyone trusts the dashboard.\n\n**Setup:** Connect Google Sheets, Shopify, Stripe, HubSpot and Slack. Set your store, Stripe key and HubSpot token in the HTTP nodes. Run nightly at 2am.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "67fb5b31-7cf3-5319-89d6-681ab3fe07cb",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 2
+            }
+          ]
+        }
+      },
+      "id": "6c0b35c2-2f2f-5a46-80f7-92c5a3e581d7",
+      "name": "Schedule - Nightly 2am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://YOUR-STORE.myshopify.com/admin/api/2024-10/orders.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "any"
+            },
+            {
+              "name": "created_at_min",
+              "value": "={{(new Date(Date.now() - 86400000)).toISOString()}}"
+            },
+            {
+              "name": "limit",
+              "value": "250"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "YOUR_SHOPIFY_TOKEN"
+            }
+          ]
+        }
+      },
+      "id": "0a5120b7-20f0-5665-a8da-947a14c79bb7",
+      "name": "Shopify - Get yesterday orders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/charges",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "created[gte]",
+              "value": "={{(Math.floor(Date.now()/1000) - 86400)}}"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_STRIPE_KEY"
+            }
+          ]
+        }
+      },
+      "id": "85f3a979-685e-5d00-9f0b-51515a68b636",
+      "name": "Stripe - Get yesterday charges",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals/search",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: \"createdate\", operator: \"GTE\", value: String(Date.now() - 86400000) }] }], properties: [\"dealname\", \"amount\", \"dealstage\", \"createdate\"], limit: 200 }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_HUBSPOT_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "529840fe-de02-52f6-a6db-9d97316382e2",
+      "name": "HubSpot - Get yesterday deals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const shop = ($('Shopify - Get yesterday orders').item.json.orders || []);\nconst stripe = ($('Stripe - Get yesterday charges').item.json.data || []);\nconst deals = ($('HubSpot - Get yesterday deals').item.json.results || []);\nconst date = new Date(Date.now() - 86400000).toISOString().slice(0, 10);\nconst rows = [];\nshop.forEach(o => rows.push({ date, source: 'shopify', metric: 'orders', value: 1, ref: String(o.id) }));\nshop.forEach(o => rows.push({ date, source: 'shopify', metric: 'revenue', value: Number(o.total_price || 0), ref: String(o.id) }));\nstripe.forEach(c => { if (c.paid && !c.refunded) rows.push({ date, source: 'stripe', metric: 'payments', value: Number(c.amount || 0) / 100, ref: String(c.id) }); });\ndeals.forEach(d => rows.push({ date, source: 'hubspot', metric: 'deals_created', value: Number(d.properties?.amount || 0), ref: String(d.id) }));\nreturn rows.map(r => ({ json: r }));"
+      },
+      "id": "adad6b48-7f83-5fbb-a965-56a955a7a9b9",
+      "name": "Clean and normalise rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const store = $getWorkflowStaticData('global');\nstore.lastCount = store.lastCount || 0;\nconst todayCount = $input.all().length;\nconst yesterday = Number(store.lastCount || 0);\nconst diffPct = yesterday > 0 ? Math.round(((todayCount - yesterday) / yesterday) * 1000) / 10 : 0;\nconst alert = yesterday > 0 && Math.abs(diffPct) > 20;\nreturn [{ json: { row_count: todayCount, yesterday_count: yesterday, change_pct: diffPct, alert, rows: $input.all().map(i => i.json) } }];"
+      },
+      "id": "f1bc88dd-3205-53c9-aed2-8060a4715ce3",
+      "name": "Check row count against yesterday",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "2497eed8-7154-506f-8389-89c4c41b401a",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "801df6dd-0899-5c27-a1a7-3a48b3a6d67a",
+      "name": "IF Row count normal",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Dashboard Feed",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "date": "={{ $json.rows[0].date }}",
+            "row_count": "={{ $json.row_count }}",
+            "yesterday_count": "={{ $json.yesterday_count }}",
+            "change_pct": "={{ $json.change_pct }}",
+            "status": "ok"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "37c86a7d-ea36-5634-b34b-bba8bf3800d9",
+      "name": "Sheets - Write dashboard feed",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $('Check row count against yesterday').item.json;\nconst store = $getWorkflowStaticData('global');\nstore.lastCount = r.row_count;\nreturn [{ json: { saved: true, row_count: r.row_count, change_pct: r.change_pct } }];"
+      },
+      "id": "8d6805b0-6328-5700-8915-b88a2d3a0f55",
+      "name": "Code - Save today count",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#data",
+          "mode": "name"
+        },
+        "text": "=:warning: KPI feed row count changed by {{ $json.change_pct }}% ({{ $json.row_count }} rows today vs {{ $json.yesterday_count }} yesterday). Check the source APIs before trusting the dashboard. Count saved so tomorrow compares against today.",
+        "otherOptions": {}
+      },
+      "id": "7f36189c-89e1-5961-b014-324e91ab7ab4",
+      "name": "Slack - Row count alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $('Check row count against yesterday').item.json;\nconst store = $getWorkflowStaticData('global');\nstore.lastCount = r.row_count;\nreturn [{ json: { saved: true, alert: true } }];"
+      },
+      "id": "922d9a58-0924-5d0b-b3d5-c5bc00eafdb7",
+      "name": "Code - Save alert count",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Nightly 2am": {
+      "main": [
+        [
+          {
+            "node": "Shopify - Get yesterday orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shopify - Get yesterday orders": {
+      "main": [
+        [
+          {
+            "node": "Stripe - Get yesterday charges",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stripe - Get yesterday charges": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Get yesterday deals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Get yesterday deals": {
+      "main": [
+        [
+          {
+            "node": "Clean and normalise rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean and normalise rows": {
+      "main": [
+        [
+          {
+            "node": "Check row count against yesterday",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check row count against yesterday": {
+      "main": [
+        [
+          {
+            "node": "IF Row count normal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Row count normal": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Write dashboard feed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack - Row count alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Write dashboard feed": {
+      "main": [
+        [
+          {
+            "node": "Code - Save today count",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Save today count": {
+      "main": [
+        []
+      ]
+    },
+    "Slack - Row count alert": {
+      "main": [
+        [
+          {
+            "node": "Code - Save alert count",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Save alert count": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

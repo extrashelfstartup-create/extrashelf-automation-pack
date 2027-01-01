@@ -1,0 +1,710 @@
+{
+  "name": "Outbound reply classifier",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Outbound reply classifier\n\nSafety: unsubscribe/opt-out is detected by keyword rule before the LLM and always adds the contact to the suppression list. The model never decides opt-outs.\n\n**Setup:** Create a Gmail filter that labels outbound replies with 'outbound-reply' and paste the label ID in the Gmail trigger filter. Connect HubSpot, Slack, Google Sheets and OpenAI.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "550c0005-5523-59b6-8250-35a85dc06624",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "filters": {
+          "labelIds": [
+            "Label_OUTBOUND_REPLY_ID"
+          ],
+          "q": "label:outbound-reply -from:me"
+        },
+        "simple": false
+      },
+      "id": "448ac923-c187-5ec2-8b2b-ccbb10cbbed3",
+      "name": "Gmail - New outbound reply",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const e = $json;\nconst headers = e.headers || {};\nconst from = String(e.from?.value?.[0]?.address || e.From || '').toLowerCase();\nconst body = String(e.text || e.textPlain || e.snippet || '').replace(/\\n+/g, ' ').trim().slice(0, 4000);\nreturn [{ json: { thread_id: e.threadId || e.id, message_id: e.id, from, subject: e.subject || headers.subject || '', body, received_at: new Date().toISOString() } }];"
+      },
+      "id": "a07c77b6-9417-5505-865d-d4d74242c5fb",
+      "name": "Normalise reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.item.json;\nconst text = (r.subject + ' ' + r.body).toLowerCase();\nconst patterns = [/\\bunsubscribe\\b/, /\\bopt[ -]?out\\b/, /\\bremove me\\b/, /\\bstop (emailing|contacting|messaging)\\b/, /\\bdo not (contact|email|message)\\b/, /\\bdon'?t (contact|email|message) me\\b/, /\\btake me off\\b/, /\\bno more emails\\b/];\nconst isUnsub = patterns.some(p => p.test(text));\nreturn [{ json: { ...r, rule_unsubscribe: isUnsub } }];"
+      },
+      "id": "44a08580-b049-5a35-ae7c-67cae83b5e13",
+      "name": "Rule - Detect unsubscribe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "77b6350c-a7a1-5e2b-b6c0-e2cb5fa9e78c",
+              "leftValue": "={{ $json.rule_unsubscribe }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5ef394e6-62db-564f-9d19-d5a1ed2fd6ab",
+      "name": "IF Rule unsubscribe",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "createOrUpdate",
+        "email": "={{ $json.from }}",
+        "additionalFields": {
+          "hs_email_optout": "true",
+          "reply_category": "unsubscribe",
+          "lifecyclestage": "other"
+        }
+      },
+      "id": "14852897-d303-5081-a57b-5c81cf7b78a5",
+      "name": "HubSpot - Mark opted out",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Suppression",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Email": "={{ $json.from }}",
+            "Reason": "unsubscribe",
+            "Thread": "={{ $json.thread_id }}",
+            "Date": "={{ $json.received_at }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "42cfc440-e7ab-5f0e-80b9-36a2e74a0f34",
+      "name": "Sheets - Suppression list",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Classify this reply to a cold sales email into exactly one category: interested, not_now, wrong_person, out_of_office, unsubscribe. Also decide if a rep should be alerted now (alert=true only for interested, or wrong_person when a replacement contact name/email is given). Return ONLY JSON: {\"category\": string, \"alert\": boolean, \"referral\": string, \"reason\": string, \"next_step\": string}.",
+              "role": "system"
+            },
+            {
+              "content": "From: {{ $json.from }}\nSubject: {{ $json.subject }}\nReply: {{ $json.body }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "d32562ff-b2f3-550d-b8f1-9373363033e0",
+      "name": "LLM - Classify reply",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        760,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $('Rule - Detect unsubscribe').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst allowed = ['interested', 'not_now', 'wrong_person', 'out_of_office', 'unsubscribe'];\nconst category = allowed.includes(o.category) ? o.category : 'not_now';\nconst alert = (category === 'interested') || (category === 'wrong_person' && Boolean(o.referral));\nreturn [{ json: { ...r, category, alert, referral: o.referral || '', reason: o.reason || '', next_step: o.next_step || '' } }];"
+      },
+      "id": "f8c87865-ffa8-58ab-9e61-1013833906a7",
+      "name": "Parse classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "0e62f6e4-c494-53a3-a757-a9d7098ad0ff",
+                    "leftValue": "={{ $json.category }}",
+                    "rightValue": "interested",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "interested"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "e3c502d7-6394-5fc6-8ae3-7a90bbf8df89",
+                    "leftValue": "={{ $json.category }}",
+                    "rightValue": "not_now",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "not_now"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "1e23b841-adf9-5d95-a470-7efe65182363",
+                    "leftValue": "={{ $json.category }}",
+                    "rightValue": "wrong_person",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "wrong_person"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "4319cb74-aea3-5ac1-9dbb-5aa095d88b9a",
+                    "leftValue": "={{ $json.category }}",
+                    "rightValue": "out_of_office",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "out_of_office"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "94e05235-b76c-5880-8d2b-3d991371f517",
+                    "leftValue": "={{ $json.category }}",
+                    "rightValue": "unsubscribe",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "unsubscribe"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "ead64bcf-1b41-521a-b98a-807ab0062a0c",
+      "name": "Route category",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "createOrUpdate",
+        "email": "={{ $json.from }}",
+        "additionalFields": {
+          "reply_category": "interested",
+          "lifecyclestage": "salesqualifiedlead"
+        }
+      },
+      "id": "d6190d0d-c445-5dac-80b1-084b5eff0325",
+      "name": "HubSpot - Stage: interested",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.1,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "acbefed5-7d70-56ca-afa3-f318e190d40c",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d1b5d837-31b1-5ace-bea4-aaf4e7291e1e",
+      "name": "IF Alert rep",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#sales",
+          "mode": "name"
+        },
+        "text": "=:speech_balloon: Reply needs a rep: {{ $json.category }} from {{ $json.from }}. Next step: {{ $json.next_step }}\n{{ $json.body.slice(0, 300) }}",
+        "otherOptions": {}
+      },
+      "id": "ce2a585c-15d2-5db1-beec-f087ed41a288",
+      "name": "Slack - Notify rep",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#sales",
+          "mode": "name"
+        },
+        "text": "=:white_check_mark: Interested reply from {{ $json.from }}. Subject: {{ $json.subject }}",
+        "otherOptions": {}
+      },
+      "id": "d046dcdd-ffe0-5274-8569-ebf975363220",
+      "name": "Slack - Alert rep (human reply)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "createOrUpdate",
+        "email": "={{ $json.from }}",
+        "additionalFields": {
+          "reply_category": "not_now"
+        }
+      },
+      "id": "73b5740a-f21a-572f-b40b-d810f98b7c15",
+      "name": "HubSpot - Stage: not now",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.1,
+      "position": [
+        380,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "createOrUpdate",
+        "email": "={{ $json.from }}",
+        "additionalFields": {
+          "reply_category": "wrong_person",
+          "referral_contact": "={{ $json.referral }}"
+        }
+      },
+      "id": "f564cd46-3121-5065-9705-1c837ac23c66",
+      "name": "HubSpot - Stage: wrong person",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.1,
+      "position": [
+        760,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "createOrUpdate",
+        "email": "={{ $json.from }}",
+        "additionalFields": {
+          "reply_category": "out_of_office"
+        }
+      },
+      "id": "81beb5bf-22a0-546e-81e8-6de3385988ec",
+      "name": "HubSpot - Stage: out of office",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.1,
+      "position": [
+        1140,
+        600
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "e134455a-c624-5ba4-9fbc-d21f0608cfc0",
+      "name": "No-op - Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        0,
+        800
+      ]
+    }
+  ],
+  "connections": {
+    "Gmail - New outbound reply": {
+      "main": [
+        [
+          {
+            "node": "Normalise reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise reply": {
+      "main": [
+        [
+          {
+            "node": "Rule - Detect unsubscribe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rule - Detect unsubscribe": {
+      "main": [
+        [
+          {
+            "node": "IF Rule unsubscribe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Rule unsubscribe": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Mark opted out",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "LLM - Classify reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Mark opted out": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Suppression list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Suppression list": {
+      "main": [
+        []
+      ]
+    },
+    "LLM - Classify reply": {
+      "main": [
+        [
+          {
+            "node": "Parse classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse classification": {
+      "main": [
+        [
+          {
+            "node": "Route category",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route category": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Stage: interested",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HubSpot - Stage: not now",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HubSpot - Stage: wrong person",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HubSpot - Stage: out of office",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HubSpot - Mark opted out",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HubSpot - Stage: not now",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Stage: interested": {
+      "main": [
+        [
+          {
+            "node": "Slack - Alert rep (human reply)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Alert rep": {
+      "main": [
+        [
+          {
+            "node": "Slack - Notify rep",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No-op - Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Notify rep": {
+      "main": [
+        []
+      ]
+    },
+    "Slack - Alert rep (human reply)": {
+      "main": [
+        []
+      ]
+    },
+    "HubSpot - Stage: not now": {
+      "main": [
+        []
+      ]
+    },
+    "HubSpot - Stage: wrong person": {
+      "main": [
+        []
+      ]
+    },
+    "HubSpot - Stage: out of office": {
+      "main": [
+        []
+      ]
+    },
+    "No-op - Done": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

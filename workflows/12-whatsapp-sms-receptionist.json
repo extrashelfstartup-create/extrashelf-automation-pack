@@ -1,0 +1,932 @@
+{
+  "name": "WhatsApp and SMS receptionist",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WhatsApp and SMS receptionist\n\nSafety: confirmations are sent only when Google Calendar returns a success event. Complaints always escalate to a person. Answers use the FAQ sheet only.\n\n**Setup:** Point your Twilio WhatsApp/SMS webhook to the workflow URL. Connect Twilio, Google Sheets (FAQ), Google Calendar, Slack and OpenAI. Set your Twilio number and account SID.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "74d176ff-cdd9-566c-8eed-8de966289577",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "inbound-message",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "2d6a35de-30bf-5df2-9486-e271c9124bba",
+      "name": "Webhook - Twilio message",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "322f3847-3d21-546b-97c7-02f91b0d7745"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nconst text = String(b.Body || b.body || b.message || '').trim();\nconst from = String(b.From || b.from || '').replace('whatsapp:', '');\nreturn [{ json: { from, channel: String(b.From || '').startsWith('whatsapp:') ? 'whatsapp' : 'sms', body: text, message_sid: b.MessageSid || b.id || null, received_at: new Date().toISOString() } }];"
+      },
+      "id": "1629407c-03dd-5ce4-89d4-91045c3524aa",
+      "name": "Normalise inbound message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are a receptionist intent classifier. Classify the message into: hours, prices, availability, booking, complaint, other. If booking, extract requested date and time as ISO strings when mentioned. Return ONLY JSON: {\"intent\": string, \"requested_start\": string or null, \"requested_end\": string or null, \"summary\": string}.",
+              "role": "system"
+            },
+            {
+              "content": "Message: {{ $json.body }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "b20355be-1ea0-596e-9d39-9bd1a9617816",
+      "name": "LLM - Classify intent",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const m = $('Normalise inbound message').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst allowed = ['hours', 'prices', 'availability', 'booking', 'complaint', 'other'];\nreturn [{ json: { ...m, intent: allowed.includes(o.intent) ? o.intent : 'other', requested_start: o.requested_start || null } }];"
+      },
+      "id": "b3438dad-05e1-5c7a-bd39-9f5b2b9370cd",
+      "name": "Parse intent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "8e319f95-fbb9-570d-b02c-43ffad10dc62",
+                    "leftValue": "={{ $json.intent }}",
+                    "rightValue": "hours",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "hours"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "603277ed-46fa-598b-a508-d7c38132433c",
+                    "leftValue": "={{ $json.intent }}",
+                    "rightValue": "prices",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "prices"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "1fb5bf5e-f4dc-58b0-bc70-cc37227928de",
+                    "leftValue": "={{ $json.intent }}",
+                    "rightValue": "availability",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "availability"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "6cde08e1-8591-5c4f-926f-52a3553d258b",
+                    "leftValue": "={{ $json.intent }}",
+                    "rightValue": "booking",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "booking"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "470b317b-6127-56ca-945b-5c23915d14be",
+                    "leftValue": "={{ $json.intent }}",
+                    "rightValue": "complaint",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "complaint"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "f574e16d-bbaa-5cac-8e2a-c04e872cfbe2",
+      "name": "Route intent",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "FAQ",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "2a5ef2d7-8ece-57f3-a890-0c69b9dfc680",
+      "name": "KB - Read FAQ",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const m = $('Parse intent').item.json;\nconst rows = $input.all().map(i => i.json).filter(r => r.Question && r.Answer);\nconst k = m.intent === 'hours' ? /hour|open|close/i : /price|cost|fee|how much/i;\nconst hit = rows.find(r => k.test(r.Question + ' ' + r.Answer));\nreturn [{ json: { ...m, reply: hit ? hit.Answer : 'I do not have that in our info sheet. A team member will reply shortly.' } }];"
+      },
+      "id": "701ee4aa-7ab7-5285-9d54-619569948c94",
+      "name": "Code - Pick FAQ answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.twilio.com/2010-04-01/Accounts/YOUR_ACCOUNT_SID/Messages.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ new URLSearchParams({ To: $json.from, From: \"YOUR_TWILIO_NUMBER\", Body: $json.reply }).toString() }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic YOUR_TWILIO_BASE64"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ]
+        }
+      },
+      "id": "fc6ce165-0f5c-55bf-9643-05ec4b1003fb",
+      "name": "Twilio - Reply FAQ",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/calendar/v3/freeBusy",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ timeMin: ($json.requested_start || new Date().toISOString()), timeMax: new Date(Date.now() + 7*86400000).toISOString(), items: [{ id: \"primary\" }] }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GOOGLE_OAUTH_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "b889f142-8850-5e0a-a400-3bb4030b8ea6",
+      "name": "Calendar - Check availability",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const m = $('Parse intent').item.json;\nconst busy = (($json.calendars?.primary?.busy) || []).map(b => [new Date(b.start).getTime(), new Date(b.end).getTime()]);\nlet start = m.requested_start ? new Date(m.requested_start) : new Date(Date.now() + 2*3600000);\nstart.setMinutes(0, 0, 0);\nlet found = null;\nfor (let i = 0; i < 100 && !found; i++) {\n  const s = start.getTime(), e = s + 30*60000;\n  if (!busy.some(b => s < b[1] && e > b[0])) found = { start: new Date(s).toISOString(), end: new Date(e).toISOString() };\n  start = new Date(start.getTime() + 30*60000);\n}\nreturn [{ json: { ...m, slot: found, book_now: m.intent === 'booking' } }];"
+      },
+      "id": "2ee1eebd-e8f7-5729-973d-2f1c7b7f032e",
+      "name": "Code - Decide slot",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "d0f6ee5b-0bf1-5ffa-88fe-164ec7586c3b",
+              "leftValue": "={{ $json.slot }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "dcf5f681-68d5-5e51-b294-39f43875c8a9",
+      "name": "IF Slot found",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "91ef1d3c-9164-5217-a0d4-598f5b0c412f",
+              "leftValue": "={{ $json.book_now }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "beaca15e-f7bb-5e36-9f5a-9f4430a6b3a1",
+      "name": "IF Wants booking",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ summary: \"Booking by \" + $json.from, start: { dateTime: $json.slot.start }, end: { dateTime: $json.slot.end }, description: \"Booked via \" + $json.channel + \": \" + $json.body }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GOOGLE_OAUTH_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "97a4726e-99fb-59b5-9fe7-8d5663b0f998",
+      "name": "Calendar - Create booking",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        600
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const m = $('Code - Decide slot').item.json;\nconst ok = Boolean($json.id || $json.eventId);\nreturn [{ json: { ...m, booked: ok, event_id: $json.id || null, reply: ok ? ('Booked for ' + m.slot.start + '. See you then!') : 'I could not confirm that booking. A person will message you shortly.' } }];"
+      },
+      "id": "27ee8cb6-0258-523a-ba8a-d9ab38c7c907",
+      "name": "Code - Verify booking",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.twilio.com/2010-04-01/Accounts/YOUR_ACCOUNT_SID/Messages.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ new URLSearchParams({ To: $json.from, From: \"YOUR_TWILIO_NUMBER\", Body: $json.booked ? $json.reply : ($json.reply + \" A person will message you shortly.\") }).toString() }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic YOUR_TWILIO_BASE64"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ]
+        }
+      },
+      "id": "9887d0d1-cb36-5bb8-8084-7803ce715f6d",
+      "name": "Twilio - Confirm booking",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        600
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.twilio.com/2010-04-01/Accounts/YOUR_ACCOUNT_SID/Messages.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ new URLSearchParams({ To: $json.from, From: \"YOUR_TWILIO_NUMBER\", Body: \"Next free time: \" + $json.slot.start + \". Reply BOOK to take it.\" }).toString() }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic YOUR_TWILIO_BASE64"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ]
+        }
+      },
+      "id": "3cc0880d-58c8-5a0e-b6b4-b850fe769a55",
+      "name": "Twilio - Availability reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        600
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.twilio.com/2010-04-01/Accounts/YOUR_ACCOUNT_SID/Messages.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ new URLSearchParams({ To: $json.from, From: \"YOUR_TWILIO_NUMBER\", Body: \"No free slot in the next 7 days. A person will message you to arrange a time.\" }).toString() }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic YOUR_TWILIO_BASE64"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ]
+        }
+      },
+      "id": "c794b2ad-c4eb-54f4-8518-dcb42e348cb7",
+      "name": "Twilio - No slot reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        800
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#customer-service",
+          "mode": "name"
+        },
+        "text": "=:rotating_light: Complaint via {{ $json.channel }} from {{ $json.from }}: {{ $json.body }}",
+        "otherOptions": {}
+      },
+      "id": "de99fc68-5cdf-5b14-9a36-96319f16fdb8",
+      "name": "Slack - Escalate complaint",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ...$input.item.json, reply: 'Sorry to hear this. A manager is reading your message now and will reply personally.' } }];"
+      },
+      "id": "4278d8f2-8dd2-5a66-a6ba-bfe3ac64e811",
+      "name": "Code - Complaint reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.twilio.com/2010-04-01/Accounts/YOUR_ACCOUNT_SID/Messages.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ new URLSearchParams({ To: $json.from, From: \"YOUR_TWILIO_NUMBER\", Body: $json.reply }).toString() }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic YOUR_TWILIO_BASE64"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ]
+        }
+      },
+      "id": "9aa8f63d-da67-5e53-b899-746ce2620ca2",
+      "name": "Twilio - Complaint ack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        800
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.twilio.com/2010-04-01/Accounts/YOUR_ACCOUNT_SID/Messages.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ new URLSearchParams({ To: $json.from, From: \"YOUR_TWILIO_NUMBER\", Body: \"Thanks for your message. A team member will reply during opening hours. Reply STOP to opt out.\" }).toString() }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic YOUR_TWILIO_BASE64"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ]
+        }
+      },
+      "id": "817fb9ba-314e-599c-b81c-10412ad12689",
+      "name": "Twilio - Fallback reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        1000
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    }
+  ],
+  "connections": {
+    "Webhook - Twilio message": {
+      "main": [
+        [
+          {
+            "node": "Normalise inbound message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise inbound message": {
+      "main": [
+        [
+          {
+            "node": "LLM - Classify intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Classify intent": {
+      "main": [
+        [
+          {
+            "node": "Parse intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse intent": {
+      "main": [
+        [
+          {
+            "node": "Route intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route intent": {
+      "main": [
+        [
+          {
+            "node": "KB - Read FAQ",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "KB - Read FAQ",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Calendar - Check availability",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Calendar - Check availability",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack - Escalate complaint",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Twilio - Fallback reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "KB - Read FAQ": {
+      "main": [
+        [
+          {
+            "node": "Code - Pick FAQ answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Pick FAQ answer": {
+      "main": [
+        [
+          {
+            "node": "Twilio - Reply FAQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio - Reply FAQ": {
+      "main": [
+        []
+      ]
+    },
+    "Calendar - Check availability": {
+      "main": [
+        [
+          {
+            "node": "Code - Decide slot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Decide slot": {
+      "main": [
+        [
+          {
+            "node": "IF Slot found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Slot found": {
+      "main": [
+        [
+          {
+            "node": "IF Wants booking",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Twilio - No slot reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Wants booking": {
+      "main": [
+        [
+          {
+            "node": "Calendar - Create booking",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Twilio - Availability reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calendar - Create booking": {
+      "main": [
+        [
+          {
+            "node": "Code - Verify booking",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Verify booking": {
+      "main": [
+        [
+          {
+            "node": "Twilio - Confirm booking",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio - Confirm booking": {
+      "main": [
+        []
+      ]
+    },
+    "Twilio - Availability reply": {
+      "main": [
+        []
+      ]
+    },
+    "Twilio - No slot reply": {
+      "main": [
+        []
+      ]
+    },
+    "Slack - Escalate complaint": {
+      "main": [
+        [
+          {
+            "node": "Code - Complaint reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Complaint reply": {
+      "main": [
+        [
+          {
+            "node": "Twilio - Complaint ack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio - Complaint ack": {
+      "main": [
+        []
+      ]
+    },
+    "Twilio - Fallback reply": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

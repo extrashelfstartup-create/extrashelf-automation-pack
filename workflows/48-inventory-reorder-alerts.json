@@ -1,0 +1,326 @@
+{
+  "name": "Inventory reorder alerts",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Inventory reorder alerts\n\nSafety: the purchase order stays a draft until a person approves. No supplier email is sent automatically.\n\n**Setup:** Connect Shopify, Gmail, Google Sheets and Slack. Set lead times and safety buffer days per supplier in the Code node. Run on weekday mornings.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "696ff9c2-d41a-5fb1-b8c1-583c0fc254d5",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "e3ae4dea-9589-5d11-b6f2-9ec008ce4aaf",
+      "name": "Schedule - Weekday mornings",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://YOUR-STORE.myshopify.com/admin/api/2024-10/inventory_levels.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "250"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "YOUR_SHOPIFY_TOKEN"
+            }
+          ]
+        }
+      },
+      "id": "5a68d703-cbdd-50d2-9d02-99b5b668ad2e",
+      "name": "Shopify - Get inventory levels",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://YOUR-STORE.myshopify.com/admin/api/2024-10/orders.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "any"
+            },
+            {
+              "name": "created_at_min",
+              "value": "={{(new Date(Date.now() - 30*86400000)).toISOString()}}"
+            },
+            {
+              "name": "limit",
+              "value": "250"
+            },
+            {
+              "name": "fields",
+              "value": "id,line_items,created_at"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "YOUR_SHOPIFY_TOKEN"
+            }
+          ]
+        }
+      },
+      "id": "aae8029d-c269-5039-bd41-1c1682a003a1",
+      "name": "Shopify - Get recent orders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const levels = ($('Shopify - Get inventory levels').item.json.inventory_levels || []);\nconst orders = ($('Shopify - Get recent orders').item.json.orders || []);\nconst LEAD_TIMES = { 'Default Supplier': 14 };\nconst SAFETY_DAYS = 7;\nconst TRACKED = [{ sku: 'SKU-001', name: 'Product A', supplier: 'Default Supplier', supplier_email: 'supplier@example.com', unit_cost: 4.5, inventory_item_id: 'YOUR_ITEM_ID', reorder_point_override: null }];\nconst sold = {};\norders.forEach(o => (o.line_items || []).forEach(li => { const k = String(li.sku || li.title); sold[k] = (sold[k] || 0) + Number(li.quantity || 0); }));\nconst stockByItem = {};\nlevels.forEach(l => { stockByItem[String(l.inventory_item_id)] = Number(l.available || 0); });\nconst out = [];\nfor (const p of TRACKED) {\n  const available = stockByItem[String(p.inventory_item_id)] ?? 0;\n  const velocity = (sold[p.sku] || 0) / 30;\n  const lead = LEAD_TIMES[p.supplier] || 14;\n  const daysCover = velocity > 0 ? available / velocity : 999;\n  const reorderPoint = Math.ceil(velocity * (lead + SAFETY_DAYS));\n  const below = daysCover < lead + SAFETY_DAYS || available <= reorderPoint;\n  if (!below) continue;\n  const targetStock = Math.ceil(velocity * (lead + SAFETY_DAYS + 21));\n  const qty = Math.max(1, targetStock - available);\n  out.push({ json: { sku: p.sku, name: p.name, supplier: p.supplier, supplier_email: p.supplier_email, unit_cost: p.unit_cost, available, daily_velocity: Math.round(velocity * 100) / 100, days_cover: Math.round(daysCover * 10) / 10, lead_time_days: lead, safety_days: SAFETY_DAYS, reorder_point: reorderPoint, suggested_qty: qty, estimated_cost: Math.round(qty * p.unit_cost * 100) / 100 } });\n}\nreturn out;"
+      },
+      "id": "8c68f922-221b-584c-b9d9-61d6007fcb62",
+      "name": "Calculate velocity and reorder proposals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const p = $input.item.json;\nconst po_number = 'PO-' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '-' + p.sku;\nconst body = ['Hello ' + p.supplier + ' team,', '', 'Please quote and confirm the following order:', '', '- Product: ' + p.name + ' (' + p.sku + ')', '- Quantity: ' + p.suggested_qty, '- Unit cost on file: ' + p.unit_cost, '- Estimated total: ' + p.estimated_cost, '', 'Please confirm price and delivery date. This order is not final until approved on our side.', '', 'Thank you'].join('\\n');\nreturn [{ json: { ...p, po_number, due_date: new Date(Date.now() + (p.lead_time_days + p.safety_days) * 86400000).toISOString().slice(0, 10), po_body: body, approval_status: 'draft - needs approval' } }];"
+      },
+      "id": "589c6597-1768-5c8e-bf13-4185826e32fd",
+      "name": "Build draft purchase order",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "=Purchase order draft {{ $json.po_number }} - {{ $json.name }}",
+        "message": "={{ $json.po_body }}",
+        "options": {
+          "sendTo": "={{ $json.supplier_email }}"
+        }
+      },
+      "id": "6e6e2a67-f615-589d-8c7f-e4639054924e",
+      "name": "Gmail - Create PO draft to supplier",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Purchase Orders",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "PO number": "={{ $json.po_number }}",
+            "SKU": "={{ $json.sku }}",
+            "Product": "={{ $json.name }}",
+            "Supplier": "={{ $json.supplier }}",
+            "Quantity": "={{ $json.suggested_qty }}",
+            "Unit cost": "={{ $json.unit_cost }}",
+            "Estimated cost": "={{ $json.estimated_cost }}",
+            "Days of cover": "={{ $json.days_cover }}",
+            "Lead time days": "={{ $json.lead_time_days }}",
+            "Needed by": "={{ $json.due_date }}",
+            "Status": "={{ $json.approval_status }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "4e2c0e7d-a3ff-5cc4-ad8c-dff548663191",
+      "name": "Sheets - Save draft PO",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#purchasing",
+          "mode": "name"
+        },
+        "text": "=:package: Reorder needed: {{ $json.name }} ({{ $json.sku }}) has {{ $json.days_cover }} days of cover vs {{ $json.lead_time_days }} day lead time. Suggested order: {{ $json.suggested_qty }} units (~{{ $json.estimated_cost }}). PO {{ $json.po_number }} is a DRAFT in Gmail and the Purchase Orders sheet. Approve it before it is sent.",
+        "otherOptions": {}
+      },
+      "id": "bfea3b24-f214-54d4-b146-4c01d2ef456f",
+      "name": "Slack - Ask for PO approval",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Weekday mornings": {
+      "main": [
+        [
+          {
+            "node": "Shopify - Get inventory levels",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shopify - Get inventory levels": {
+      "main": [
+        [
+          {
+            "node": "Shopify - Get recent orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shopify - Get recent orders": {
+      "main": [
+        [
+          {
+            "node": "Calculate velocity and reorder proposals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate velocity and reorder proposals": {
+      "main": [
+        [
+          {
+            "node": "Build draft purchase order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build draft purchase order": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Create PO draft to supplier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Create PO draft to supplier": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Save draft PO",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Save draft PO": {
+      "main": [
+        [
+          {
+            "node": "Slack - Ask for PO approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Ask for PO approval": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

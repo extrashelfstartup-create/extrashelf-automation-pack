@@ -1,0 +1,458 @@
+{
+  "name": "Document data extraction at volume",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Document data extraction at volume\n\nSafety: schema validation happens before any write. Invalid records are parked in a failures list, never inserted.\n\n**Setup:** Connect Postgres (target table), Google Sheets (failures), OpenAI. Set the watch folder API, target table name and schema in the Code nodes. Run on a schedule or by hand.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "7819826f-2e43-58e8-bf11-29d528469267",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "c0b18986-51a0-532d-a4c0-14149301052a",
+      "name": "Manual Trigger - Run batch",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.your-storage.example/v1/folders/watch/files",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "100"
+            },
+            {
+              "name": "status",
+              "value": "new"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_STORAGE_KEY"
+            }
+          ]
+        }
+      },
+      "id": "4a597729-ba30-53c6-8a4d-409f74ab4035",
+      "name": "List files in watch folder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const files = ($json.files || $json.items || $json.data || []).slice(0, 100);\nreturn files.map(f => ({ json: { file_id: f.id, filename: f.name || f.filename, url: f.download_url || f.url, mime: f.mime_type || f.mime || 'application/pdf' } }));"
+      },
+      "id": "fccb36c2-130e-5413-a718-934abe42ab2f",
+      "name": "Take new files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "id": "d895aac6-1fe0-54c3-a2de-94a42ec22d6a",
+      "name": "Download file",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const f = $('Take new files').item.json;\nconst raw = $json.data || $json.body || '';\nreturn [{ json: { ...f, raw_text: $json.text || '' } }];"
+      },
+      "id": "8d5b07d8-8e60-5e1a-9d5c-77ed781b0258",
+      "name": "Prepare file binary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "text",
+        "binaryPropertyName": "data",
+        "options": {}
+      },
+      "id": "cc9232d9-cd03-5f60-a653-129d8ee1f189",
+      "name": "Extract text from file",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Classify this document and extract fields. Document types: invoice, purchase_order, contract, receipt, other. Return ONLY JSON: {\"doc_type\": string, \"fields\": {\"party_name\": string or null, \"document_number\": string or null, \"document_date\": string or null, \"currency\": string or null, \"amount_total\": number or null, \"description\": string or null}, \"confidence\": number 0-1}. Never invent values; use null when missing.",
+              "role": "system"
+            },
+            {
+              "content": "Filename: {{ $('Take new files').item.json.filename }}\nText: {{ ($json.text || $json.data || JSON.stringify($json)).slice(0, 8000) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "f0d25505-f9b7-50f1-9fdf-9d7710aa64bf",
+      "name": "LLM - Classify and extract to schema",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        760,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const f = $('Take new files').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst fields = o.fields || {};\nconst errors = [];\nconst types = ['invoice', 'purchase_order', 'contract', 'receipt', 'other'];\nif (!types.includes(o.doc_type)) errors.push('bad doc_type');\nif (!fields.party_name) errors.push('missing party_name');\nif (!fields.document_number) errors.push('missing document_number');\nif (fields.document_date && isNaN(new Date(fields.document_date).getTime())) errors.push('bad document_date');\nif (fields.amount_total !== null && typeof fields.amount_total !== 'number') errors.push('amount_total not a number');\nif (Number(o.confidence || 0) < 0.6) errors.push('low confidence');\nreturn [{ json: { ...f, doc_type: o.doc_type || 'other', party_name: fields.party_name || null, document_number: fields.document_number || null, document_date: fields.document_date || null, currency: fields.currency || null, amount_total: fields.amount_total ?? null, description: fields.description || null, confidence: Number(o.confidence || 0), valid: errors.length === 0, errors } }];"
+      },
+      "id": "9d8e5285-0ce8-5129-9f0c-6d534bfb0a1f",
+      "name": "Validate against schema",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "36960349-68f2-5dd7-9934-7ac746b82bc7",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f5b8f4be-a94b-5811-97ef-28a805447795",
+      "name": "IF Schema valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO extracted_documents (file_id, filename, doc_type, party_name, document_number, document_date, currency, amount_total, description, confidence) VALUES ('{{ $json.file_id }}', '{{ $json.filename }}', '{{ $json.doc_type }}', '{{ ($json.party_name || '').replace(\"'\", \"''\") }}', '{{ ($json.document_number || '').replace(\"'\", \"''\") }}', {{ $json.document_date ? \"'\" + $json.document_date + \"'\" : 'NULL' }}, '{{ $json.currency || '' }}', {{ $json.amount_total ?? 'NULL' }}, '{{ ($json.description || '').replace(\"'\", \"''\") }}', {{ $json.confidence }})",
+        "options": {}
+      },
+      "id": "2d5f9da4-9323-5450-8480-97002876d206",
+      "name": "Postgres - Insert valid record",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $('Validate against schema').item.json;\nreturn [{ json: { file_id: r.file_id, filename: r.filename, status: 'written' } }];"
+      },
+      "id": "d3ed2951-189d-5157-aa99-d22e4cfaac04",
+      "name": "Mark file processed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Extraction Log",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "File": "={{ $json.filename }}",
+            "File ID": "={{ $json.file_id }}",
+            "Status": "={{ $json.status }}",
+            "Date": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "28c6efa2-24da-591c-9add-e881a4d278fc",
+      "name": "Sheets - Log written",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Extraction Failures",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "File": "={{ $json.filename }}",
+            "File ID": "={{ $json.file_id }}",
+            "URL": "={{ $json.url }}",
+            "Errors": "={{ $json.errors.join('; ') }}",
+            "Confidence": "={{ $json.confidence }}",
+            "Status": "parked for a person"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "3b39ccef-6154-5592-8476-8da5b3533bca",
+      "name": "Sheets - Park failure",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        0,
+        600
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger - Run batch": {
+      "main": [
+        [
+          {
+            "node": "List files in watch folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List files in watch folder": {
+      "main": [
+        [
+          {
+            "node": "Take new files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Take new files": {
+      "main": [
+        [
+          {
+            "node": "Download file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download file": {
+      "main": [
+        [
+          {
+            "node": "Prepare file binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare file binary": {
+      "main": [
+        [
+          {
+            "node": "Extract text from file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract text from file": {
+      "main": [
+        [
+          {
+            "node": "LLM - Classify and extract to schema",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Classify and extract to schema": {
+      "main": [
+        [
+          {
+            "node": "Validate against schema",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate against schema": {
+      "main": [
+        [
+          {
+            "node": "IF Schema valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Schema valid": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Insert valid record",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets - Park failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres - Insert valid record": {
+      "main": [
+        [
+          {
+            "node": "Mark file processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark file processed": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log written",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log written": {
+      "main": [
+        []
+      ]
+    },
+    "Sheets - Park failure": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

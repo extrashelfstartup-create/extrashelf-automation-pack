@@ -1,0 +1,657 @@
+{
+  "name": "Order status and refund self-serve",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Order status and refund self-serve\n\nSafety: refunds above the set amount need approval in Slack. Returns start only after Shopify confirms. No promise without an API result.\n\n**Setup:** Point your website chat widget to the webhook. Connect Shopify and Slack. Set the return window (days), refund approval threshold and Shopify credentials in the HTTP nodes.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "c120de63-9166-5a7b-ac62-9730f4ea23de",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "chat-order",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "e0f9dd45-0b6b-5496-a262-d759147f97da",
+      "name": "Webhook - Customer chat",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "f1e3fe69-1a71-5302-8668-632e891f19cc"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nconst msg = String(b.message || b.text || '');\nconst orderMatch = msg.match(/#?([A-Z0-9-]{4,})/i);\nconst email = (msg.match(/[\\w.+-]+@[\\w-]+\\.[\\w.]+/) || [b.email || ''])[0].toLowerCase();\nreturn [{ json: { message: msg, order_number: orderMatch ? orderMatch[1].replace('#', '') : (b.order_number || ''), email } }];"
+      },
+      "id": "7c58293a-58d5-599a-8717-991dec48799f",
+      "name": "Extract order details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "2e9149b3-671f-550d-ac5c-2b5a95328267",
+              "leftValue": "={{ $json.order_number }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "dc74fd6d-d163-5a30-985a-1a133b636e6d",
+      "name": "IF Order number present",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://YOUR-STORE.myshopify.com/admin/api/2024-10/orders.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "name",
+              "value": "={{ $json.order_number }}"
+            },
+            {
+              "name": "status",
+              "value": "any"
+            },
+            {
+              "name": "email",
+              "value": "={{ $json.email }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "YOUR_SHOPIFY_TOKEN"
+            }
+          ]
+        }
+      },
+      "id": "6d88f29f-0448-5110-852d-28a8c4d68b9d",
+      "name": "Shopify - Look up order",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "9b14a561-6007-57a0-9164-16d2c4ae5aac",
+              "leftValue": "={{ $json.orders?.length }}",
+              "rightValue": "0",
+              "operator": {
+                "type": "number",
+                "operation": "gt",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8d5067c4-9e67-5bb1-8aab-8de59d701156",
+      "name": "IF Order found",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const q = $('Extract order details').item.json;\nconst o = $json.orders[0];\nconst DAYS = 30;\nconst REFUND_LIMIT = 100;\nconst daysSince = Math.floor((Date.now() - new Date(o.created_at).getTime()) / 86400000);\nconst total = Number(o.total_price || 0);\nconst status = String(o.fulfillment_status || 'unfulfilled');\nconst tracking = (o.fulfillments || []).map(f => f.tracking_url || f.tracking_number).filter(Boolean).join(', ');\nconst order_id = o.id;\nconst canReturn = daysSince <= DAYS && !/refunded/i.test(o.financial_status || '');\nconst message = String(q.message).toLowerCase();\nconst wantsReturn = /return|refund|send back|money back/.test(message);\nconst highValue = total > REFUND_LIMIT;\nreturn [{ json: { ...q, order_id, order_name: o.name, financial_status: o.financial_status, fulfillment_status: status, tracking, total, days_since_order: daysSince, can_return: canReturn, wants_return: wantsReturn, high_value: highValue, items: (o.line_items || []).map(i => ({ id: i.id, title: i.title, quantity: i.quantity })) } }];"
+      },
+      "id": "6bfdb67c-415d-5bfd-97cb-86e86eca6660",
+      "name": "Check policy",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "ce15867f-6496-5326-b6bb-63ba3eaa7094",
+                    "leftValue": "={{ $json.wants_return }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "wants_return"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "5f945ff1-b41a-5088-9d87-7f5649960bf3",
+      "name": "Route request",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "7a1caa01-15fe-55bf-b3b3-d248ec59ef9a",
+              "leftValue": "={{ $json.can_return }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f5d3e8a5-7184-53eb-b28d-724e86d1f6f3",
+      "name": "IF Return in policy",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "411e8110-e850-5d65-9d6e-3c09f7ea90f5",
+              "leftValue": "={{ $json.high_value }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "9964d55a-d70a-576f-82f6-bac85bd90c3a",
+      "name": "IF Refund needs approval",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://YOUR-STORE.myshopify.com/admin/api/2024-10/orders/{{ $json.order_id }}/refunds.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ refund: { note: \"Self-serve return started via chat\", notify: true, shipping: { full_refund: false }, refund_line_items: [] } }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "YOUR_SHOPIFY_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "e371a555-bc3f-59c7-836c-0f73310933ee",
+      "name": "Shopify - Start in-policy return",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ reply: $json.refund && ($json.refund.id) ? 'Return started for ' + $json.order_name + '. You will get an email with the label.' : 'I could not start the return. A person will contact you shortly.' }) }}",
+        "options": {}
+      },
+      "id": "71d553a2-d1d0-57db-bf4e-0ea24b11469d",
+      "name": "Respond - Return started",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#support-leads",
+          "mode": "name"
+        },
+        "text": "=Refund above $100 needs approval: order {{ $json.order_name }}, {{ $json.email }}, total ${{ $json.total }}. Items: {{ $json.items.map(i => i.title).join(', ') }}. Reply in Zendesk/Shopify to approve.",
+        "otherOptions": {}
+      },
+      "id": "a658c987-fb26-5e12-a871-52b05c0a64d5",
+      "name": "Slack - Request refund approval",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ reply: 'Refunds over $100 need a manager review. I have sent this to the team and they will reply shortly.' }) }}",
+        "options": {}
+      },
+      "id": "174d8b47-24b6-5054-be73-0e9d9be79195",
+      "name": "Respond - Refund pending approval",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#support-leads",
+          "mode": "name"
+        },
+        "text": "=Return request out of policy: order {{ $json.order_name }}, {{ $json.items.map(i => i.title).join(', ') }}, days since order {{ $json.days_since_order }}. Customer says: {{ $json.message }}",
+        "otherOptions": {}
+      },
+      "id": "e2eec531-c703-5e9d-bd03-ef220e6fdb90",
+      "name": "Slack - Escalate out of policy",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ reply: 'This order is outside the automatic return window, so a person will review your request and reply.' }) }}",
+        "options": {}
+      },
+      "id": "eccae1e9-bfe5-5346-880c-b1c631d06834",
+      "name": "Respond - Out of policy",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        760,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ reply: 'Order ' + $json.order_name + ' is ' + ($json.fulfillment_status || 'processing') + '. Payment: ' + $json.financial_status + '.' + ($json.tracking ? ' Tracking: ' + $json.tracking : '') }) }}",
+        "options": {}
+      },
+      "id": "f94dab0b-5ba3-5736-a6f7-8706c2709322",
+      "name": "Respond - Order status",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1140,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ reply: 'Please send your order number and the email used at checkout so I can look it up.' }) }}",
+        "options": {}
+      },
+      "id": "f807a91f-748c-5497-ab81-9d9e4bef0140",
+      "name": "Respond - Ask for order number",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ reply: 'I could not find that order with those details. Please check the number or a person can help.' }) }}",
+        "options": {}
+      },
+      "id": "50a9b56a-2b23-58c0-bb2e-918b1db982ef",
+      "name": "Respond - Order not found",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        380,
+        800
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Customer chat": {
+      "main": [
+        [
+          {
+            "node": "Extract order details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract order details": {
+      "main": [
+        [
+          {
+            "node": "IF Order number present",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Order number present": {
+      "main": [
+        [
+          {
+            "node": "Shopify - Look up order",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - Ask for order number",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shopify - Look up order": {
+      "main": [
+        [
+          {
+            "node": "IF Order found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Order found": {
+      "main": [
+        [
+          {
+            "node": "Check policy",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - Order not found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check policy": {
+      "main": [
+        [
+          {
+            "node": "Route request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route request": {
+      "main": [
+        [
+          {
+            "node": "IF Return in policy",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - Order status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Return in policy": {
+      "main": [
+        [
+          {
+            "node": "IF Refund needs approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack - Escalate out of policy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Refund needs approval": {
+      "main": [
+        [
+          {
+            "node": "Slack - Request refund approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Shopify - Start in-policy return",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shopify - Start in-policy return": {
+      "main": [
+        [
+          {
+            "node": "Respond - Return started",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond - Return started": {
+      "main": [
+        []
+      ]
+    },
+    "Slack - Request refund approval": {
+      "main": [
+        [
+          {
+            "node": "Respond - Refund pending approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond - Refund pending approval": {
+      "main": [
+        []
+      ]
+    },
+    "Slack - Escalate out of policy": {
+      "main": [
+        [
+          {
+            "node": "Respond - Out of policy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond - Out of policy": {
+      "main": [
+        []
+      ]
+    },
+    "Respond - Order status": {
+      "main": [
+        []
+      ]
+    },
+    "Respond - Ask for order number": {
+      "main": [
+        []
+      ]
+    },
+    "Respond - Order not found": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

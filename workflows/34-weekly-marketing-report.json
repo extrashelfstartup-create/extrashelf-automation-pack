@@ -1,0 +1,310 @@
+{
+  "name": "Weekly marketing report",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Weekly marketing report\n\nSafety: numbers come from APIs and code. The model only comments, and observations with unknown numbers are rejected.\n\n**Setup:** Connect Gmail, Slack, HubSpot, Google Sheets and OpenAI. Add ad platform tokens in the HTTP nodes. Set your channel list and weekly targets in the Code node.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "ba01fb07-b5fd-5969-90df-bcd1545e8d8c",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 7,
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "aa1b5439-a548-5254-bd35-f0322a49349d",
+      "name": "Schedule - Monday 8am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.your-ads.example/v1/reports/spend",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "since",
+              "value": "={{(new Date(Date.now() - 14*86400000)).toISOString().slice(0,10)}}"
+            },
+            {
+              "name": "until",
+              "value": "={{(new Date()).toISOString().slice(0,10)}}"
+            },
+            {
+              "name": "group_by",
+              "value": "channel,campaign"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_ADS_API_KEY"
+            }
+          ]
+        }
+      },
+      "id": "c0bdc820-82c2-5cdb-97ae-1666922cce30",
+      "name": "Pull ad spend by channel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/search",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: \"createdate\", operator: \"GTE\", value: String(Date.now() - 14*86400000) }] }], properties: [\"email\", \"hs_analytics_source\", \"lifecyclestage\", \"createdate\"], limit: 500 }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_HUBSPOT_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "8169604b-119a-5aff-98c2-cd9c12dffbeb",
+      "name": "Pull leads and customers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const spendRows = $('Pull ad spend by channel').item.json.rows || [];\nconst leadsRows = $('Pull leads and customers').item.json.results || [];\nconst now = Date.now();\nconst weekAgo = now - 7*86400000;\nconst twoWeeksAgo = now - 14*86400000;\nconst channels = {};\nfunction bucket(ts) { return ts >= weekAgo ? 'this_week' : (ts >= twoWeeksAgo ? 'last_week' : null); }\nfor (const s of spendRows) {\n  const ch = s.channel || 'other'; const d = new Date(s.date || s.day).getTime(); const b = bucket(d);\n  if (!b) continue;\n  channels[ch] = channels[ch] || { this_week: { spend: 0, leads: 0, customers: 0 }, last_week: { spend: 0, leads: 0, customers: 0 } };\n  channels[ch][b].spend += Number(s.spend || s.cost || 0);\n}\nfor (const l of leadsRows) {\n  const ch = String(l.properties?.hs_analytics_source || 'other').toLowerCase(); const b = bucket(new Date(l.properties?.createdate || l.createdAt).getTime());\n  if (!b) continue;\n  channels[ch] = channels[ch] || { this_week: { spend: 0, leads: 0, customers: 0 }, last_week: { spend: 0, leads: 0, customers: 0 } };\n  channels[ch][b].leads += 1;\n  if (/customer|opportunity/.test(String(l.properties?.lifecyclestage || ''))) channels[ch][b].customers += 1;\n}\nconst summary = [];\nfor (const [ch, v] of Object.entries(channels)) {\n  const cacNow = v.this_week.customers ? v.this_week.spend / v.this_week.customers : null;\n  const cacLast = v.last_week.customers ? v.last_week.spend / v.last_week.customers : null;\n  const pct = (a, b) => b ? Math.round(((a - b) / b) * 1000) / 10 : null;\n  summary.push({ channel: ch, spend_this_week: Math.round(v.this_week.spend), spend_last_week: Math.round(v.last_week.spend), leads_this_week: v.this_week.leads, leads_last_week: v.last_week.leads, customers_this_week: v.this_week.customers, cac_this_week: cacNow ? Math.round(cacNow * 100) / 100 : null, cac_last_week: cacLast ? Math.round(cacLast * 100) / 100 : null, spend_change_pct: pct(v.this_week.spend, v.last_week.spend), lead_change_pct: pct(v.this_week.leads, v.last_week.leads), cac_change_pct: cacNow !== null && cacLast !== null ? pct(cacNow, cacLast) : null });\n}\nreturn [{ json: { channels: summary } }];"
+      },
+      "id": "5196ae59-8910-5877-8b8a-8abaab7e7949",
+      "name": "Calculate CAC by channel and week",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are a marketing analyst. Using ONLY the numbers in the data, write exactly three plain-English observations about this week versus last week. Each observation must be one or two short sentences and must only mention numbers that appear in the data. Do not calculate new numbers. Return ONLY JSON: {\"observations\": [string, string, string]}.",
+              "role": "system"
+            },
+            {
+              "content": "Data: {{ JSON.stringify($json.channels) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "c35367df-a135-524a-b269-92e3b99d52fc",
+      "name": "LLM - Write three observations",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const channels = $('Calculate CAC by channel and week').item.json.channels;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst dataText = JSON.stringify(channels);\nconst allowedNums = new Set();\n(dataText.match(/-?\\d+(\\.\\d+)?/g) || []).forEach(n => allowedNums.add(String(Number(n))));\nconst obs = (o.observations || []).slice(0, 3).filter(t => {\n  const nums = t.match(/-?\\d+(\\.\\d+)?/g) || [];\n  return nums.every(n => allowedNums.has(String(Number(n))));\n});\nconst lines = ['# Weekly marketing report', ''];\nchannels.forEach(c => lines.push('- ' + c.channel + ': spend $' + c.spend_this_week + ' (' + (c.spend_change_pct ?? 'n/a') + '% vs last week), leads ' + c.leads_this_week + ', CAC ' + (c.cac_this_week !== null ? '$' + c.cac_this_week : 'n/a')));\nlines.push('', '## Observations', ...obs.map((t, i) => (i + 1) + '. ' + t));\nreturn [{ json: { channels, observations: obs, markdown: lines.join('\\n') } }];"
+      },
+      "id": "c4571d59-b5ad-5ee8-b21e-50d3a12a3db9",
+      "name": "Verify observations use known numbers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "YOUR_EMAIL@example.com",
+        "subject": "=Weekly marketing report - {{ new Date().toISOString().slice(0,10) }}",
+        "message": "={{ $json.markdown }}"
+      },
+      "id": "cfd7f879-e22c-5548-a481-f807ffa1881c",
+      "name": "Gmail - Send weekly report",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#marketing",
+          "mode": "name"
+        },
+        "text": "=Weekly marketing report is ready. CAC by channel: {{ JSON.stringify($json.channels) }} Observations: {{ $json.observations.join(' | ') }}",
+        "otherOptions": {}
+      },
+      "id": "e1fc9de4-7374-5aa2-8ead-b4ecc7c81982",
+      "name": "Slack - Post weekly report",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Monday 8am": {
+      "main": [
+        [
+          {
+            "node": "Pull ad spend by channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pull ad spend by channel": {
+      "main": [
+        [
+          {
+            "node": "Pull leads and customers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pull leads and customers": {
+      "main": [
+        [
+          {
+            "node": "Calculate CAC by channel and week",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate CAC by channel and week": {
+      "main": [
+        [
+          {
+            "node": "LLM - Write three observations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Write three observations": {
+      "main": [
+        [
+          {
+            "node": "Verify observations use known numbers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify observations use known numbers": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Send weekly report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Send weekly report": {
+      "main": [
+        [
+          {
+            "node": "Slack - Post weekly report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Post weekly report": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

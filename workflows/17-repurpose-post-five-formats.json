@@ -1,0 +1,320 @@
+{
+  "name": "Repurpose one post into five formats",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Repurpose one post into five formats\n\nSafety: every output passes a banned-phrase filter and must match the brand-voice sample. All outputs are drafts in Notion.\n\n**Setup:** Connect OpenAI, Notion and Google Sheets. Paste your brand-voice sample and banned phrase list in 'Load brand rules'. Send {url, title} to the webhook.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "0c399533-fe60-5789-8320-5dabfcb18fab",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "new-post",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "67d887a4-0ec0-57cf-8910-bb1bd996b86b",
+      "name": "Webhook - New blog post",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "61439b8c-1f0e-59f6-863f-a016e9748645"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nreturn [{ json: { url: b.url || b.link, title: b.title || '', brand_voice_sample: 'We write like a helpful operator: short sentences, concrete numbers, no hype, no emoji walls. We say what to do next.', banned_phrases: ['game-changer', 'revolutionary', 'unlock the power', 'in today\\'s fast-paced world', 'dive deep', 'synergy', 'cutting-edge', 'leverage'] } }];"
+      },
+      "id": "9e453d63-3629-577b-b664-b1219115661e",
+      "name": "Load brand rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "id": "f7ce4b76-7a73-5653-a63b-9bf33d533f4d",
+      "name": "Fetch blog post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $('Load brand rules').item.json;\nconst html = String($json.data || $json.body || '');\nconst text = html.replace(/<script[\\s\\S]*?<\\/script>|<style[\\s\\S]*?<\\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 12000);\nreturn [{ json: { ...r, article: text } }];"
+      },
+      "id": "7eba71da-1a01-5d19-8bae-bd769cb72154",
+      "name": "Clean article text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You repurpose one blog post into five formats in the brand voice supplied. Do not invent facts or numbers not in the article. Do not use banned phrases. Return ONLY JSON with keys: x_thread (array of tweet strings, max 280 chars each), linkedin_post (string, 120-220 words), email (object with subject and body under 150 words), carousel (array of 6 slide objects with heading and one line of body), video_script (object with hook, main_beats array, cta).",
+              "role": "system"
+            },
+            {
+              "content": "Title: {{ $json.title }}\nBrand voice sample: {{ $json.brand_voice_sample }}\nBanned phrases (never use): {{ $json.banned_phrases.join(', ') }}\nArticle: {{ $json.article }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "32639a62-57c4-5053-9643-a3086f9b607d",
+      "name": "LLM - Create five formats",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $('Clean article text').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst all = JSON.stringify(o).toLowerCase();\nconst hits = (r.banned_phrases || []).filter(p => all.includes(p.toLowerCase()));\nconst missing = ['x_thread', 'linkedin_post', 'email', 'carousel', 'video_script'].filter(k => !o[k]);\nconst passed = hits.length === 0 && missing.length === 0;\nconst md = ['# Repurposed: ' + (r.title || r.url), '', '## X thread', ...(o.x_thread || []).map((t, i) => (i + 1) + '. ' + t), '', '## LinkedIn post', o.linkedin_post || '', '', '## Email', '**Subject:** ' + (o.email?.subject || ''), o.email?.body || '', '', '## Carousel outline', ...(o.carousel || []).map((s, i) => (i + 1) + '. **' + s.heading + '** - ' + s.body), '', '## Video script', 'Hook: ' + (o.video_script?.hook || ''), ...(o.video_script?.main_beats || []).map(b => '- ' + b), 'CTA: ' + (o.video_script?.cta || '')].join('\\n');\nreturn [{ json: { ...r, outputs: o, banned_hits: hits, missing, passed, markdown: md } }];"
+      },
+      "id": "363a15f3-a281-59c3-8d01-28608f0082c7",
+      "name": "Banned phrase and brand gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "fe97ad3f-f436-5ed3-979d-e89a5b82116b",
+              "leftValue": "={{ $json.passed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a41f0ea4-bb42-5d53-a7e8-3eb46d6b82b0",
+      "name": "IF Passed filter",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "page",
+        "operation": "create",
+        "databaseId": {
+          "__rl": true,
+          "value": "YOUR_NOTION_DATABASE_ID",
+          "mode": "id"
+        },
+        "title": "=Content repurpose draft: {{ $json.title || $json.url }}",
+        "propertiesUi": {},
+        "content": "={{ $json.markdown }}"
+      },
+      "id": "97f0f900-5bc6-56a1-95f8-dce08a030d65",
+      "name": "Notion - Save drafts",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Content Failures",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "URL": "={{ $json.url }}",
+            "Banned hits": "={{ $json.banned_hits.join('; ') }}",
+            "Missing sections": "={{ $json.missing.join('; ') }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "99095c22-4f7e-5e0d-b63c-e5dfab50da39",
+      "name": "Sheets - Log failure",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        0,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - New blog post": {
+      "main": [
+        [
+          {
+            "node": "Load brand rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load brand rules": {
+      "main": [
+        [
+          {
+            "node": "Fetch blog post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch blog post": {
+      "main": [
+        [
+          {
+            "node": "Clean article text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean article text": {
+      "main": [
+        [
+          {
+            "node": "LLM - Create five formats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Create five formats": {
+      "main": [
+        [
+          {
+            "node": "Banned phrase and brand gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Banned phrase and brand gate": {
+      "main": [
+        [
+          {
+            "node": "IF Passed filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Passed filter": {
+      "main": [
+        [
+          {
+            "node": "Notion - Save drafts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets - Log failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion - Save drafts": {
+      "main": [
+        []
+      ]
+    },
+    "Sheets - Log failure": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

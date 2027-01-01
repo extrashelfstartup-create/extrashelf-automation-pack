@@ -1,0 +1,485 @@
+{
+  "name": "Signal-based prospect list",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Signal-based prospect list\n\nSafety: every prospect row keeps its source link. Rows with no valid source URL are removed before writing.\n\n**Setup:** Set your target roles and keywords in 'Set search criteria'. Add your news/search API key in the HTTP node. Connect HubSpot, Google Sheets, Slack and OpenAI.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "879fa07b-ace6-5a75-b6b4-f1aa60975fac",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "id": "5797034c-2a53-5460-bc22-cd026914bfe7",
+      "name": "Schedule - Daily 7am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "3e0a6f0d-0bc3-5a73-a857-05e49b897b98",
+              "name": "target_roles",
+              "value": "Head of Operations, VP Sales, Marketing Director",
+              "type": "string"
+            },
+            {
+              "id": "427144db-712b-5ec7-ad3a-37e44c4b288a",
+              "name": "funding_query",
+              "value": "raised funding startup",
+              "type": "string"
+            },
+            {
+              "id": "b4ae7555-05ac-5ef3-a58d-786d3601e9f2",
+              "name": "launch_query",
+              "value": "launches new product",
+              "type": "string"
+            },
+            {
+              "id": "39adfc5f-c42c-514c-aa65-9e5c54cd003a",
+              "name": "city",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "95140b92-bb49-55de-bee4-2c3bb476e793",
+      "name": "Set search criteria",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://news.google.com/rss/search",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.funding_query }} when:1d"
+            },
+            {
+              "name": "hl",
+              "value": "en-US"
+            },
+            {
+              "name": "gl",
+              "value": "US"
+            },
+            {
+              "name": "ceid",
+              "value": "US:en"
+            }
+          ]
+        }
+      },
+      "id": "ce485966-120c-5cf9-92bd-a78db6018842",
+      "name": "Fetch funding signals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-signal-source.example/v1/signals",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ roles: $(\"Set search criteria\").item.json.target_roles, launch: $(\"Set search criteria\").item.json.launch_query, since: \"24h\" }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_SIGNAL_API_KEY"
+            }
+          ]
+        }
+      },
+      "id": "616066ea-266e-58eb-8ea7-3820db90114b",
+      "name": "Fetch hiring and launch signals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const xml = $('Fetch funding signals').item.json.data || $('Fetch funding signals').item.json.body || '';\nconst items = Array.isArray($json.items) ? $json.items : [];\nconst rss = [];\nconst re = /<item>([\\s\\S]*?)<\\/item>/g; let m;\nwhile ((m = re.exec(String(xml)))) {\n  const t = (m[1].match(/<title><!\\[CDATA\\[(.*?)\\]\\]><\\/title>/) || m[1].match(/<title>(.*?)<\\/title>/) || [])[1] || '';\n  const l = (m[1].match(/<link>(.*?)<\\/link>/) || [])[1] || '';\n  rss.push({ company: t.split(' - ')[0], signal: 'funding', headline: t, source_url: l, date: new Date().toISOString().slice(0,10) });\n}\nconst store = $getWorkflowStaticData('global');\nstore.seen = store.seen || {};\nconst all = [...rss, ...items.map(i => ({ company: i.company, signal: i.signal, headline: i.headline, source_url: i.url || i.source_url, date: i.date || new Date().toISOString().slice(0,10) }))];\nconst out = all.filter(i => i.source_url && /^https?:\\/\\//.test(i.source_url) && !store.seen[(i.company + '|' + i.signal).toLowerCase()]);\nout.forEach(i => { store.seen[(i.company + '|' + i.signal).toLowerCase()] = i.date; });\nreturn out.map(i => ({ json: i }));"
+      },
+      "id": "4c0b9627-bb67-50d7-ad4c-c7360a33691a",
+      "name": "Parse and dedupe signals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/companies/search",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: \"name\", operator: \"EQ\", value: $json.company }] }] }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_HUBSPOT_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "b69c6697-5e4b-5771-bd56-6d4278fddfd3",
+      "name": "Check CRM for duplicates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "58fb8613-900d-5ce1-aba0-d1cbac5c2ba4",
+              "leftValue": "={{ $json.total }}",
+              "rightValue": "0",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "2b259acc-25db-5cd6-8ecf-32f7d2a9556a",
+      "name": "IF Not already in CRM",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You write one factual sentence explaining why this company is worth contacting now. Use ONLY the headline and signal provided. Mention the signal and the company. No hype, no invented facts. Return plain text, max 25 words.",
+              "role": "system"
+            },
+            {
+              "content": "Company: {{ $('Parse and dedupe signals').item.json.company }}\nSignal: {{ $('Parse and dedupe signals').item.json.signal }}\nHeadline: {{ $('Parse and dedupe signals').item.json.headline }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "4e612a9a-14a3-56bf-a74a-58ade933a71f",
+      "name": "LLM - Write one-line why now",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        1140,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $('Parse and dedupe signals').item.json;\nconst why = String($json.message?.content || $json.why_now || '').trim();\nif (!/^https:\\/\\//.test(base.source_url || '')) return [];\nif (!why) return [];\nreturn [{ json: { company: base.company, signal: base.signal, why_now: why, source_url: base.source_url, date: base.date } }];"
+      },
+      "id": "de8beb3e-0451-5643-8a60-7ef6269af6e8",
+      "name": "Validate source link and shape row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Prospect Signals",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Company": "={{ $json.company }}",
+            "Signal": "={{ $json.signal }}",
+            "Why now": "={{ $json.why_now }}",
+            "Source link": "={{ $json.source_url }}",
+            "Date": "={{ $json.date }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "a69722e1-43d3-51ef-867c-b8932458d31e",
+      "name": "Sheets - Append prospect",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#sales",
+          "mode": "name"
+        },
+        "text": "=Daily prospect list ready: {{ $('Validate source link and shape row').all().length }} new accounts in the sheet. Each row has its source link.",
+        "otherOptions": {}
+      },
+      "id": "0aae116f-3a75-59ce-a318-ade52cd8eb73",
+      "name": "Slack - Daily summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "2f9e19c9-ac59-50ac-96ad-8474b16d6067",
+      "name": "No-op - Already in CRM",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1140,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Daily 7am": {
+      "main": [
+        [
+          {
+            "node": "Set search criteria",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set search criteria": {
+      "main": [
+        [
+          {
+            "node": "Fetch funding signals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch funding signals": {
+      "main": [
+        [
+          {
+            "node": "Fetch hiring and launch signals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch hiring and launch signals": {
+      "main": [
+        [
+          {
+            "node": "Parse and dedupe signals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse and dedupe signals": {
+      "main": [
+        [
+          {
+            "node": "Check CRM for duplicates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check CRM for duplicates": {
+      "main": [
+        [
+          {
+            "node": "IF Not already in CRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Not already in CRM": {
+      "main": [
+        [
+          {
+            "node": "LLM - Write one-line why now",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No-op - Already in CRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Write one-line why now": {
+      "main": [
+        [
+          {
+            "node": "Validate source link and shape row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate source link and shape row": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Append prospect",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Append prospect": {
+      "main": [
+        [
+          {
+            "node": "Slack - Daily summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Daily summary": {
+      "main": [
+        []
+      ]
+    },
+    "No-op - Already in CRM": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

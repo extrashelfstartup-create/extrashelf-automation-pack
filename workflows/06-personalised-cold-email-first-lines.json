@@ -1,0 +1,368 @@
+{
+  "name": "Personalised cold email first lines",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Personalised cold email first lines\n\nSafety: a rule-based gate rejects generic lines (banned phrases, missing company name, too short). Rejected rows go to a separate sheet.\n\n**Setup:** Put your leads in Google Sheets with columns: email, company, website, summary, status, opening_line, angle. Connect Google Sheets, HubSpot and OpenAI. Edit banned phrases in 'Quality gate'.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "c6734537-4521-5660-8fd9-a1faa6e07255",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "ed5537b1-a678-5311-b159-edd83cc1025f",
+      "name": "Schedule - Every 15 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(i => i.json);\nconst fresh = rows.filter(r => String(r.status || '').toLowerCase() === 'new' && !r.opening_line);\nreturn fresh.length ? fresh.map(r => ({ json: r })) : [];"
+      },
+      "id": "e0c68e7f-bcbd-54d4-a4b3-0f43e876928f",
+      "name": "Find new lead rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.website }}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "id": "3cc3daa1-9d1c-50e2-95ef-04434eb0e74e",
+      "name": "Read prospect website",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Find new lead rows').item.json;\nconst html = String($json.data || $json.body || '').replace(/<script[\\s\\S]*?<\\/script>|<style[\\s\\S]*?<\\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();\nconst summary = (lead.summary || lead.linkedin_summary || '').slice(0, 3000);\nreturn [{ json: { ...lead, site_text: html.slice(0, 3500), profile_summary: summary } }];"
+      },
+      "id": "2d20a8a1-1b14-5ff6-9299-c0c544d6ac21",
+      "name": "Clean site text for the model",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You write cold email opening lines that prove you read the prospect's website. Rules: mention a real, specific detail from the supplied text; name the company; no flattery, no 'I came across', no 'hope this finds you well', no invented facts. Return ONLY JSON: {\"opening_line\": string, \"angle\": string (one sentence on the problem you solve for them), \"evidence_quote\": string (exact words from the supplied text)}.",
+              "role": "system"
+            },
+            {
+              "content": "Company: {{ $json.company }}\nWebsite text: {{ $json.site_text }}\nLinkedIn summary: {{ $json.profile_summary }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "7c4b1786-06e2-5982-96b2-a14e40e5e3d4",
+      "name": "LLM - Write opening line and angle",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Clean site text for the model').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst line = String(o.opening_line || '').trim();\nconst angle = String(o.angle || '').trim();\nconst banned = ['hope this finds you well', 'hope you are well', 'came across your', 'i stumbled upon', 'as a business owner', 'in today\\'s fast-paced', 'quick question'];\nconst reasons = [];\nif (line.length < 35) reasons.push('too short');\nif (line.length > 340) reasons.push('too long');\nif (lead.company && !line.toLowerCase().includes(String(lead.company).toLowerCase().split(' ')[0])) reasons.push('company not named');\nif (banned.some(b => (line + ' ' + angle).toLowerCase().includes(b))) reasons.push('banned generic phrase');\nconst evidence = String(o.evidence_quote || '').slice(0, 160);\nconst evidenceFound = evidence && (lead.site_text + ' ' + lead.profile_summary).toLowerCase().includes(evidence.toLowerCase());\nif (!evidenceFound) reasons.push('evidence quote not found in source text');\nconst passed = reasons.length === 0;\nreturn [{ json: { ...lead, opening_line: line, angle, evidence_quote: evidence, passed, reject_reasons: reasons } }];"
+      },
+      "id": "595eb1df-1ba5-5eba-8fa0-1a08afb8d1d6",
+      "name": "Quality gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "fe97ad3f-f436-5ed3-979d-e89a5b82116b",
+              "leftValue": "={{ $json.passed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "fc6065cf-27ab-571e-834a-36c680e7c06d",
+      "name": "IF Line passed quality gate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "email": "={{ $json.email }}",
+            "opening_line": "={{ $json.opening_line }}",
+            "angle": "={{ $json.angle }}",
+            "evidence_quote": "={{ $json.evidence_quote }}",
+            "status": "ready"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "fb0d68e3-ff27-5fa5-bc06-acaa3763b2bf",
+      "name": "Sheets - Save ready line",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "createOrUpdate",
+        "email": "={{ $json.email }}",
+        "additionalFields": {
+          "cold_email_opening_line": "={{ $json.opening_line }}",
+          "cold_email_angle": "={{ $json.angle }}"
+        }
+      },
+      "id": "80866227-700c-52dc-b9fd-5391ea1bf8a3",
+      "name": "HubSpot - Push fields to sequencer contact",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Rejected Lines",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "email": "={{ $json.email }}",
+            "company": "={{ $json.company }}",
+            "opening_line": "={{ $json.opening_line }}",
+            "reasons": "={{ $json.reject_reasons.join('; ') }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "6f29d39b-a50b-5ee0-93ba-82c7a23353f1",
+      "name": "Sheets - Log rejected line",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Every 15 minutes": {
+      "main": [
+        [
+          {
+            "node": "Find new lead rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find new lead rows": {
+      "main": [
+        [
+          {
+            "node": "Read prospect website",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read prospect website": {
+      "main": [
+        [
+          {
+            "node": "Clean site text for the model",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean site text for the model": {
+      "main": [
+        [
+          {
+            "node": "LLM - Write opening line and angle",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Write opening line and angle": {
+      "main": [
+        [
+          {
+            "node": "Quality gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Quality gate": {
+      "main": [
+        [
+          {
+            "node": "IF Line passed quality gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Line passed quality gate": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Save ready line",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets - Log rejected line",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Save ready line": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Push fields to sequencer contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Push fields to sequencer contact": {
+      "main": [
+        []
+      ]
+    },
+    "Sheets - Log rejected line": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

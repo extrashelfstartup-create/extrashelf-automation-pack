@@ -1,0 +1,358 @@
+{
+  "name": "Draft replies for repeat questions",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Draft replies for repeat questions\n\nSafety: drafts only for the first month - no send node exists. Low-confidence questions are skipped, not answered.\n\n**Setup:** Connect Gmail, Google Sheets (FAQ sheet with Question and Answer), OpenAI and Slack. Paste 2-3 sample replies in the LLM prompt for tone.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "7f6df16a-e451-55a2-998d-82bfbc2707c0",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "filters": {
+          "labelIds": [
+            "INBOX"
+          ],
+          "q": "is:unread -from:me"
+        },
+        "simple": false
+      },
+      "id": "e6e793d0-8cad-5a48-9cb1-d289bbd8bc87",
+      "name": "Gmail - New customer question",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const e = $json;\nreturn [{ json: { message_id: e.id, thread_id: e.threadId, from: String(e.from?.value?.[0]?.address || e.From || '').toLowerCase(), from_name: e.from?.value?.[0]?.name || '', subject: e.subject || '', body: String(e.text || e.textPlain || e.snippet || '').replace(/\\s+/g, ' ').trim().slice(0, 2500) } }];"
+      },
+      "id": "007c4f04-584c-5a31-b894-3223f4d25fba",
+      "name": "Normalise question",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_FAQ_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "FAQ",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "0a51cb93-c57f-58a0-80fa-937d64c6b7a1",
+      "name": "Sheets - Read FAQ",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You match a customer email to the best FAQ entry and write a reply draft in this tone: friendly, short, plain words, sign off with the team name. Use ONLY facts from the FAQ answer. Return ONLY JSON: {\"matched_question\": string, \"confidence\": number 0-1, \"subject\": string, \"reply\": string}. If no FAQ entry matches well, set confidence below 0.4 and reply to empty string.",
+              "role": "system"
+            },
+            {
+              "content": "Customer email: {{ $('Normalise question').item.json.subject }} - {{ $('Normalise question').item.json.body }}\nFAQ entries: {{ JSON.stringify($input.all().map(i => ({ q: i.json.Question, a: i.json.Answer }))) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "3ab457fb-16ec-5142-9d13-708af73fe31b",
+      "name": "LLM - Match FAQ and draft reply",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const q = $('Normalise question').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst conf = Number(o.confidence) || 0;\nconst reply = String(o.reply || '').trim();\nconst ok = conf >= 0.75 && reply.length > 20;\nreturn [{ json: { ...q, matched_question: o.matched_question || '', confidence: conf, draft_subject: o.subject || ('Re: ' + q.subject), draft_reply: reply, ok } }];"
+      },
+      "id": "f8155292-cb0b-59b4-b40d-835db9b7d0ad",
+      "name": "Check confidence",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "8c49dd5d-fefd-52fa-9292-da6050b713fa",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "eb990f2c-495c-5ad5-b608-749912eb1f29",
+      "name": "IF Confident match",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "={{ $json.draft_subject }}",
+        "message": "={{ $json.draft_reply }}",
+        "options": {
+          "sendTo": "={{ $json.from }}"
+        }
+      },
+      "id": "aa885bb8-2c5b-5be8-a6ef-015f3033768f",
+      "name": "Gmail - Create draft in thread",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Draft Log",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Message ID": "={{ $json.message_id }}",
+            "From": "={{ $json.from }}",
+            "Matched FAQ": "={{ $json.matched_question }}",
+            "Confidence": "={{ $json.confidence }}",
+            "Status": "draft created - human sends",
+            "Date": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "46a7f9a0-f0cb-5806-b8cc-50b436f6192b",
+      "name": "Sheets - Log draft",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Draft Log",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Message ID": "={{ $json.message_id }}",
+            "From": "={{ $json.from }}",
+            "Matched FAQ": "={{ $json.matched_question }}",
+            "Confidence": "={{ $json.confidence }}",
+            "Status": "skipped - needs human",
+            "Date": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "4b940aa0-0ac3-5916-b68b-6bf93641a841",
+      "name": "Sheets - Log skipped question",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        0,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Gmail - New customer question": {
+      "main": [
+        [
+          {
+            "node": "Normalise question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise question": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Read FAQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Read FAQ": {
+      "main": [
+        [
+          {
+            "node": "LLM - Match FAQ and draft reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Match FAQ and draft reply": {
+      "main": [
+        [
+          {
+            "node": "Check confidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check confidence": {
+      "main": [
+        [
+          {
+            "node": "IF Confident match",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Confident match": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Create draft in thread",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets - Log skipped question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Create draft in thread": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log draft": {
+      "main": [
+        []
+      ]
+    },
+    "Sheets - Log skipped question": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

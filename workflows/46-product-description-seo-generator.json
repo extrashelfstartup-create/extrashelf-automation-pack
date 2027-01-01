@@ -1,0 +1,222 @@
+{
+  "name": "Product description and SEO generator",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Product description and SEO generator\n\nSafety: facts come only from the spec sheet. Unverified numbers are removed, and the Shopify update is saved as a draft.\n\n**Setup:** Connect Shopify, Slack and OpenAI. Send a Shopify product-created webhook to the workflow URL with product id, title, spec_sheet, photo urls and tags.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "7b090eaf-674b-588e-906b-b63fb061f677",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "product-created",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "5fa15f8e-938f-5fa7-89e7-8d3160b0f6e1",
+      "name": "Webhook - New Shopify product",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "5eeb7377-2128-5a46-9af6-015be5699147"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nconst p = b.product || b;\nreturn [{ json: { product_id: p.id || p.product_id, title: p.title || '', spec_sheet: String(p.spec_sheet || p.body_html || p.description || '').replace(/<[^>]+>/g, ' ').slice(0, 4000), specs: p.specs || {}, photos: (p.images || p.photos || []).map(i => i.src || i.url || i), tags: p.tags || '', price: p.price || null } }];"
+      },
+      "id": "affda3bd-cba0-5dde-8495-e8d4e2ac6e99",
+      "name": "Read specs and photos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You write ecommerce copy from a spec sheet ONLY. Do not invent materials, dimensions, certifications, performance numbers or claims. Return ONLY JSON: {\"description_html\": string (2 short paragraphs), \"benefits\": [5 strings], \"seo_title\": string max 60 chars, \"meta_description\": string max 155 chars, \"alt_texts\": [5 strings]}. If a fact is not in the spec sheet, do not use it.",
+              "role": "system"
+            },
+            {
+              "content": "Product: {{ $json.title }}\\nSpec sheet: {{ $json.spec_sheet }}\\nSpecs JSON: {{ JSON.stringify($json.specs) }}\\nPhotos: {{ $json.photos.length }} images",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "55ec2b73-da62-5190-b1ad-a6da029c4735",
+      "name": "LLM - Write product copy and SEO",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const p = $('Read specs and photos').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst specText = (p.spec_sheet + ' ' + JSON.stringify(p.specs) + ' ' + p.title).toLowerCase();\nconst numbersIn = (s) => (String(s).match(/\\d+(\\.\\d+)?/g) || []);\nconst verified = (s) => numbersIn(s).every(n => specText.includes(n));\nconst cleanPara = (para) => String(para).split(/(?<=[.!?])\\s+/).filter(s => verified(s)).join(' ');\nconst paragraphs = String(o.description_html || '').replace(/<[^>]+>/g, ' ').split(/\\n+/).map(cleanPara).filter(Boolean);\nconst benefits = (o.benefits || []).filter(b => verified(b));\nconst meta = verified(o.meta_description || '') ? String(o.meta_description || '').slice(0, 155) : String(o.meta_description || '').replace(/\\d+(\\.\\d+)?/g, '').slice(0, 155);\nconst seoTitle = verified(o.seo_title || '') ? String(o.seo_title || '').slice(0, 60) : p.title.slice(0, 60);\nconst html = paragraphs.map(x => '<p>' + x + '</p>').join('\\n') + '\\n<ul>' + benefits.map(b => '<li>' + b + '</li>').join('') + '</ul>';\nreturn [{ json: { ...p, description_html: html, benefits, seo_title: seoTitle, meta_description: meta, alt_texts: (o.alt_texts || []).slice(0, p.photos.length || 5), draft_only: true } }];"
+      },
+      "id": "18443b3d-ded8-50f6-bfec-cd0b77ed9858",
+      "name": "Fact check against spec sheet",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://YOUR-STORE.myshopify.com/admin/api/2024-10/products/{{ $json.product_id }}.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ product: { id: $json.product_id, status: \"draft\", body_html: $json.description_html, metafields: [{ namespace: \"seo\", key: \"title\", value: $json.seo_title, type: \"single_line_text_field\" }, { namespace: \"seo\", key: \"description\", value: $json.meta_description, type: \"single_line_text_field\" }] } }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "YOUR_SHOPIFY_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "328ca613-0489-5b3d-9744-a99f132dd79b",
+      "name": "Shopify - Save product draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#store",
+          "mode": "name"
+        },
+        "text": "=:shopping_bags: Product copy draft ready for {{ $json.title }} (Shopify product {{ $json.product_id }}). Saved as draft for a human review. Facts checked against the spec sheet.",
+        "otherOptions": {}
+      },
+      "id": "1da8b9f8-3d3c-5e08-8d72-7b12c59a7cb2",
+      "name": "Slack - Ask for product review",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - New Shopify product": {
+      "main": [
+        [
+          {
+            "node": "Read specs and photos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read specs and photos": {
+      "main": [
+        [
+          {
+            "node": "LLM - Write product copy and SEO",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Write product copy and SEO": {
+      "main": [
+        [
+          {
+            "node": "Fact check against spec sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fact check against spec sheet": {
+      "main": [
+        [
+          {
+            "node": "Shopify - Save product draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shopify - Save product draft": {
+      "main": [
+        [
+          {
+            "node": "Slack - Ask for product review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Ask for product review": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

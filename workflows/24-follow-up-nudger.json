@@ -1,0 +1,321 @@
+{
+  "name": "Follow-up nudger",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Follow-up nudger\n\nSafety: personal and legal threads are excluded by rule. Drafts only, and each thread is nudged at most once.\n\n**Setup:** Connect Gmail, Google Sheets and OpenAI. Set N days and the exclusion list in 'Filter eligible threads'. The workflow searches Gmail Sent with -from:me.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "4a4fe49a-c848-533a-8686-c2a139acc81b",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "a1858f7f-d8e5-50e0-97ef-2f595d05a943",
+      "name": "Schedule - Weekday mornings",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 50,
+        "filters": {
+          "q": "in:sent -from:me older_than:3d -label:nudged"
+        }
+      },
+      "id": "b26e771b-d0e8-53fa-ba13-a7f08aead1d3",
+      "name": "Gmail - Search unanswered sent mail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const DAYS = 3;\nconst excludeDomains = ['gmail.com', 'outlook.com', 'yahoo.com', 'icloud.com'];\nconst legalWords = ['lawyer', 'attorney', 'legal', 'contract review', 'lawsuit', 'court', 'nda'];\nconst store = $getWorkflowStaticData('global');\nstore.nudged = store.nudged || {};\nconst now = Date.now();\nconst rows = $input.all().map(i => i.json);\nconst out = [];\nfor (const m of rows) {\n  const to = String(m.to?.value?.[0]?.address || m.To || '').toLowerCase();\n  const domain = to.split('@')[1] || '';\n  const ageDays = (now - new Date(m.date || m.internalDate || now).getTime()) / 86400000;\n  const subject = String(m.subject || '');\n  const text = (subject + ' ' + String(m.snippet || '')).toLowerCase();\n  const isPersonal = excludeDomains.some(d => domain.endsWith(d));\n  const isLegal = legalWords.some(w => text.includes(w));\n  const replied = Boolean(m.labelIds?.includes('REPLIED')) || Boolean(m.threadHasReply);\n  const threadId = m.threadId || m.id;\n  if (ageDays >= DAYS && !isPersonal && !isLegal && !replied && !store.nudged[threadId] && to) {\n    out.push({ json: { message_id: m.id, thread_id: threadId, to, subject, original_snippet: String(m.snippet || '').slice(0, 600), age_days: Math.floor(ageDays) } });\n  }\n}\nreturn out;"
+      },
+      "id": "d78ef7f4-9182-5845-b748-fdc2d621c2fa",
+      "name": "Filter eligible threads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "575387c3-a314-53b1-9e5f-9e54fb98d376",
+              "leftValue": "={{ $json.thread_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b7e85a92-1064-5e9a-8cf5-b89ccbe96197",
+      "name": "IF Eligible threads",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Write a short, polite follow-up email body of 2-3 sentences. Reference the subject. No guilt, no hype, no new claims. Offer a clear yes/no next step. Sign with the sender name placeholder. Return plain text only.",
+              "role": "system"
+            },
+            {
+              "content": "To: {{ $json.to }}\nSubject: {{ $json.subject }}\nOriginal snippet: {{ $json.original_snippet }}\nDays since sending: {{ $json.age_days }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "c0bbccf6-6111-5059-afef-4d8b1c2cf4c4",
+      "name": "LLM - Write short bump",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const t = $('Filter eligible threads').item.json;\nconst body = String($json.message?.content || $json.text || '').trim();\nconst store = $getWorkflowStaticData('global');\nstore.nudged = store.nudged || {};\nstore.nudged[t.thread_id] = new Date().toISOString();\nreturn [{ json: { ...t, draft_body: body || ('Hi, just following up on my note about ' + t.subject + '. Would a short call this week help? Thanks!') } }];"
+      },
+      "id": "943036f7-00ff-5d99-9f02-5705fcb24a1d",
+      "name": "Prepare nudge draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "=Re: {{ $json.subject }}",
+        "message": "={{ $json.draft_body }}",
+        "options": {
+          "sendTo": "={{ $json.to }}"
+        }
+      },
+      "id": "95fa000b-9f74-5590-ba7d-70d30ed63e80",
+      "name": "Gmail - Create bump draft in thread",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Follow-up Log",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "To": "={{ $json.to }}",
+            "Subject": "={{ $json.subject }}",
+            "Days since sent": "={{ $json.age_days }}",
+            "Draft created": "={{ new Date().toISOString() }}",
+            "Thread": "={{ $json.thread_id }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "d38ae6be-7633-5fa1-9375-7344d95f2973",
+      "name": "Sheets - Log nudge",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "b1629bc0-8c5d-52a9-8fb6-44cb81c05037",
+      "name": "No-op - Nothing to nudge",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Weekday mornings": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Search unanswered sent mail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Search unanswered sent mail": {
+      "main": [
+        [
+          {
+            "node": "Filter eligible threads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter eligible threads": {
+      "main": [
+        [
+          {
+            "node": "IF Eligible threads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Eligible threads": {
+      "main": [
+        [
+          {
+            "node": "LLM - Write short bump",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No-op - Nothing to nudge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Write short bump": {
+      "main": [
+        [
+          {
+            "node": "Prepare nudge draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare nudge draft": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Create bump draft in thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Create bump draft in thread": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log nudge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log nudge": {
+      "main": [
+        []
+      ]
+    },
+    "No-op - Nothing to nudge": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

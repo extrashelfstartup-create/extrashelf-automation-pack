@@ -1,0 +1,387 @@
+{
+  "name": "Expense categorisation and receipt matching",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Expense categorisation and receipt matching\n\nSafety: unflagged low-confidence or uncategorised transactions go to the accountant review sheet. Categories come only from the fixed chart of accounts.\n\n**Setup:** Connect QuickBooks, Gmail, Google Sheets and OpenAI. Send {transaction_id, date, merchant, description, amount} to the webhook. Set your chart of accounts in the LLM prompt.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "fa682f28-7a7c-5675-82cb-4f09a40d9700",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "new-transaction",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "8af55223-32fc-5cc1-97ac-75443c647ff7",
+      "name": "Webhook - New transaction",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "0f407588-80c8-5e43-9ab3-b4747b13e836"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nreturn [{ json: { transaction_id: b.transaction_id || b.id, date: b.date || new Date().toISOString().slice(0, 10), merchant: b.merchant || b.payee || '', description: b.description || '', amount: Math.abs(Number(b.amount || 0)), currency: b.currency || 'USD', account_id: b.account_id || '' } }];"
+      },
+      "id": "fb4a24e0-034a-5b4a-9bb8-bc2d3817af7b",
+      "name": "Normalise transaction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You categorise a business expense. Choose ONLY from this chart of accounts: Software, Office Supplies, Travel, Meals, Advertising, Professional Fees, Utilities, Rent, Equipment, Bank Fees, Uncategorised. Return ONLY JSON: {\"category\": string, \"confidence\": number 0-1, \"reason\": string}. If unsure use Uncategorised with low confidence.",
+              "role": "system"
+            },
+            {
+              "content": "Merchant: {{ $json.merchant }}\\nDescription: {{ $json.description }}\\nAmount: {{ $json.amount }} {{ $json.currency }}\\nDate: {{ $json.date }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "99cf3b2e-8abf-51c7-a67d-2ce740c62d6a",
+      "name": "LLM - Suggest category from chart of accounts",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const t = $('Normalise transaction').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst allowed = ['Software', 'Office Supplies', 'Travel', 'Meals', 'Advertising', 'Professional Fees', 'Utilities', 'Rent', 'Equipment', 'Bank Fees', 'Uncategorised'];\nconst category = allowed.includes(o.category) ? o.category : 'Uncategorised';\nconst confidence = Number(o.confidence) || 0;\nreturn [{ json: { ...t, category, confidence, reason: o.reason || '', confident: confidence >= 0.85 && category !== 'Uncategorised' } }];"
+      },
+      "id": "a424a977-7803-5ecc-ab59-373c4e4cb60f",
+      "name": "Parse category",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 10,
+        "filters": {
+          "q": "=has:attachment (receipt OR invoice) {{ $json.merchant }} after:{{ new Date(new Date($json.date).getTime() - 5*86400000).toISOString().slice(0,10).replace(/-/g, '/') }} before:{{ new Date(new Date($json.date).getTime() + 5*86400000).toISOString().slice(0,10).replace(/-/g, '/') }}"
+        }
+      },
+      "id": "db9ab015-d406-56e6-9fbe-934a54fa1a9c",
+      "name": "Gmail - Search for matching receipt",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const t = $('Parse category').item.json;\nconst mails = $input.all().map(i => i.json);\nconst amountStr = t.amount.toFixed(2);\nconst matches = mails.filter(m => { const s = ((m.subject || '') + ' ' + (m.snippet || '')).toLowerCase(); return s.includes(String(t.merchant).toLowerCase().split(' ')[0]) && (s.includes(String(Math.round(t.amount))) || s.includes(amountStr)); });\nconst receipt_found = matches.length > 0;\nconst needs_accountant = !t.confident || !receipt_found;\nreturn [{ json: { ...t, receipt_found, receipt_message_id: matches[0]?.id || null, needs_accountant } }];"
+      },
+      "id": "7ada88af-558d-56fb-9bc3-0469e587ede6",
+      "name": "Match receipt and decide",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "423dde8a-caaf-5d02-b141-aceaa16e5a48",
+              "leftValue": "={{ $json.needs_accountant }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "bc88e7e1-8436-5043-83c4-5a616101d32f",
+      "name": "IF Confident and receipt found",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://quickbooks.api.intuit.com/v3/company/YOUR_COMPANY_ID/purchase",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ Id: $json.transaction_id, PrivateNote: \"Auto category: \" + $json.category + \" | receipt matched: \" + $json.receipt_message_id }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_QUICKBOOKS_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "b7cf7575-47dd-5502-9e72-f4c725ac4d1b",
+      "name": "QuickBooks - Update transaction category",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Expense Log",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $json.date }}",
+            "Merchant": "={{ $json.merchant }}",
+            "Amount": "={{ $json.amount }}",
+            "Category": "={{ $json.category }}",
+            "Confidence": "={{ $json.confidence }}",
+            "Receipt": "={{ $json.receipt_message_id }}",
+            "Status": "categorised and receipt matched"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "cd120064-c05b-5c77-a53f-a5e9a51c0d5a",
+      "name": "Sheets - Log matched expense",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Accountant Review",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $json.date }}",
+            "Merchant": "={{ $json.merchant }}",
+            "Amount": "={{ $json.amount }}",
+            "Suggested category": "={{ $json.category }}",
+            "Confidence": "={{ $json.confidence }}",
+            "Reason": "={{ $json.reason }}",
+            "Receipt found": "={{ $json.receipt_found }}",
+            "Status": "accountant review"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "15a1a46e-c40f-559e-89c2-16ffcc4b392c",
+      "name": "Sheets - Send to accountant review",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - New transaction": {
+      "main": [
+        [
+          {
+            "node": "Normalise transaction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise transaction": {
+      "main": [
+        [
+          {
+            "node": "LLM - Suggest category from chart of accounts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Suggest category from chart of accounts": {
+      "main": [
+        [
+          {
+            "node": "Parse category",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse category": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Search for matching receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Search for matching receipt": {
+      "main": [
+        [
+          {
+            "node": "Match receipt and decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match receipt and decide": {
+      "main": [
+        [
+          {
+            "node": "IF Confident and receipt found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Confident and receipt found": {
+      "main": [
+        [
+          {
+            "node": "QuickBooks - Update transaction category",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets - Send to accountant review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "QuickBooks - Update transaction category": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log matched expense",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log matched expense": {
+      "main": [
+        []
+      ]
+    },
+    "Sheets - Send to accountant review": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

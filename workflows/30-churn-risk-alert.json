@@ -1,0 +1,486 @@
+{
+  "name": "Churn-risk alert",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Churn-risk alert\n\nSafety: the risk score is computed in code and every alert shows the numbers behind it. The model only writes the reason sentence.\n\n**Setup:** Connect Zendesk, Stripe, Slack, Google Sheets and OpenAI. Put accounts (id, name, email, owner, plan, monthly_value) in the Accounts sheet. Set the usage API URL in the HTTP node.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "375e9e89-a43b-5162-b3a3-ed4b101d078c",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": 1,
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "8c297571-1a6f-5ec6-9231-22b8f51ac567",
+      "name": "Schedule - Mondays 8am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_ACCOUNTS_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Accounts",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "988fcb2b-06f0-5588-8ad2-f58a582837a0",
+      "name": "Sheets - Read accounts",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://your-company.zendesk.com/api/v2/tickets.json",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "sort_by",
+              "value": "updated_at"
+            },
+            {
+              "name": "sort_order",
+              "value": "desc"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_ZENDESK_TOKEN"
+            }
+          ]
+        }
+      },
+      "id": "613cb59e-1776-5af4-bb15-943d3cc8bc59",
+      "name": "Zendesk - Get recent tickets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/invoices",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "100"
+            },
+            {
+              "name": "status",
+              "value": "all"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_STRIPE_KEY"
+            }
+          ]
+        }
+      },
+      "id": "58bb7e84-ee45-5f77-9032-0f7f005d4c35",
+      "name": "Stripe - Get recent charges and invoices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.your-product.example/v1/accounts/usage",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "window",
+              "value": "30d"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_PRODUCT_API_KEY"
+            }
+          ]
+        }
+      },
+      "id": "7fa7042a-cec8-579d-8a63-4b11f6294200",
+      "name": "Product usage - Last 30 days",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const accounts = $('Sheets - Read accounts').all().map(i => i.json);\nconst tickets = ($('Zendesk - Get recent tickets').item.json.tickets || []);\nconst invoices = ($('Stripe - Get recent charges and invoices').item.json.data || []);\nconst usage = ($('Product usage - Last 30 days').item.json.accounts || $('Product usage - Last 30 days').item.json || []);\nconst out = [];\nfor (const a of accounts) {\n  const email = String(a.email || '').toLowerCase();\n  const mine = tickets.filter(t => String(t.requester_email || t.via?.source?.from?.address || '').toLowerCase() === email || (t.requester_id && String(t.requester_id) === String(a.zendesk_id)));\n  const ticketCount = mine.length;\n  const neg = mine.filter(t => /negative|angry|urgent|cancel|refund|churn/i.test((t.subject || '') + ' ' + (t.tags || []).join(' '))).length;\n  const negShare = ticketCount ? Math.round((neg / ticketCount) * 100) : 0;\n  const inv = invoices.filter(i => String(i.customer_email || '').toLowerCase() === email);\n  const lateInvoices = inv.filter(i => i.status === 'open' && i.due_date && new Date(i.due_date * 1000).getTime() < Date.now()).length;\n  const u = usage.find(x => String(x.account_id) === String(a.id) || String(x.email || '').toLowerCase() === email) || {};\n  const usageChange = Number(u.change_percent ?? a.usage_change_percent ?? 0);\n  let score = 0;\n  if (ticketCount >= 8) score += 20; else if (ticketCount >= 4) score += 10;\n  if (negShare >= 50) score += 25; else if (negShare >= 25) score += 10;\n  if (usageChange <= -30) score += 30; else if (usageChange <= -15) score += 15;\n  if (lateInvoices >= 2) score += 25; else if (lateInvoices === 1) score += 12;\n  if (score >= 45) out.push({ json: { account: a.name, email, owner: a.owner || '', plan: a.plan || '', risk_score: score, ticket_count: ticketCount, negative_sentiment_share: negShare, usage_change_percent: usageChange, late_invoice_count: lateInvoices } });\n}\nreturn out;"
+      },
+      "id": "30676ad2-6e2b-59f9-8e36-01bb5fd652b9",
+      "name": "Calculate risk score with numbers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "087a300b-185c-5f6e-a3f1-94507b0c70f8",
+              "leftValue": "={{ $json.risk_score }}",
+              "rightValue": "45",
+              "operator": {
+                "type": "number",
+                "operation": "gte",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4e609d3e-e230-5fa6-928f-866fbee5ca6b",
+      "name": "IF At-risk accounts",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You write one short reason sentence for a customer success manager. Use ONLY the supplied numbers. Mention the top two signals with their numbers. No speculation about causes. Max 35 words.",
+              "role": "system"
+            },
+            {
+              "content": "Account: {{ $json.account }}. Risk score: {{ $json.risk_score }}/100. Tickets last 30 days: {{ $json.ticket_count }}. Negative sentiment share: {{ $json.negative_sentiment_share }}%. Usage change: {{ $json.usage_change_percent }}%. Late invoices: {{ $json.late_invoice_count }}.",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "7e63eea5-6cbe-52d6-8bad-e6744e2b4454",
+      "name": "LLM - Write reason sentence",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        1140,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $input.item.json;\nconst reason = String($json.message?.content || $json.reason || '').trim();\nreturn [{ json: { ...row, reason } }];"
+      },
+      "id": "2e136dfa-5f74-5753-9e48-20cd2c9551ab",
+      "name": "Shape alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Churn Risk",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Account": "={{ $json.account }}",
+            "Owner": "={{ $json.owner }}",
+            "Risk score": "={{ $json.risk_score }}",
+            "Reason": "={{ $json.reason }}",
+            "Tickets (30d)": "={{ $json.ticket_count }}",
+            "Negative sentiment %": "={{ $json.negative_sentiment_share }}",
+            "Usage change %": "={{ $json.usage_change_percent }}",
+            "Late invoices": "={{ $json.late_invoice_count }}",
+            "Week": "={{ new Date().toISOString().slice(0,10) }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "08b91b84-e16a-5a2d-8b31-f8049e2086fa",
+      "name": "Sheets - Append churn risk",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#customer-success",
+          "mode": "name"
+        },
+        "text": "=:warning: Churn risk {{ $json.risk_score }}/100 for {{ $json.account }} (owner {{ $json.owner || 'unassigned' }}). Reason: {{ $json.reason }} Numbers: {{ $json.ticket_count }} tickets, {{ $json.negative_sentiment_share }}% negative, usage {{ $json.usage_change_percent }}%, {{ $json.late_invoice_count }} late invoices.",
+        "otherOptions": {}
+      },
+      "id": "8a501d0e-e146-5423-b74b-09b54cf96e0f",
+      "name": "Slack - Alert account owner",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "73312929-d100-58a1-8e3b-72e0b6f7e887",
+      "name": "No-op - No churn risk",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1140,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Mondays 8am": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Read accounts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Read accounts": {
+      "main": [
+        [
+          {
+            "node": "Zendesk - Get recent tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Zendesk - Get recent tickets": {
+      "main": [
+        [
+          {
+            "node": "Stripe - Get recent charges and invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stripe - Get recent charges and invoices": {
+      "main": [
+        [
+          {
+            "node": "Product usage - Last 30 days",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Product usage - Last 30 days": {
+      "main": [
+        [
+          {
+            "node": "Calculate risk score with numbers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate risk score with numbers": {
+      "main": [
+        [
+          {
+            "node": "IF At-risk accounts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF At-risk accounts": {
+      "main": [
+        [
+          {
+            "node": "LLM - Write reason sentence",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No-op - No churn risk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Write reason sentence": {
+      "main": [
+        [
+          {
+            "node": "Shape alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shape alert": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Append churn risk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Append churn risk": {
+      "main": [
+        [
+          {
+            "node": "Slack - Alert account owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Alert account owner": {
+      "main": [
+        []
+      ]
+    },
+    "No-op - No churn risk": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

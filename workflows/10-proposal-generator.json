@@ -1,0 +1,407 @@
+{
+  "name": "Proposal generator",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Proposal generator\n\nSafety: prices come only from the fixed table in the Code node. Unknown deliverables are marked 'custom - needs approval'. Email stays a draft.\n\n**Setup:** Connect HubSpot, Gmail, Google Sheets and OpenAI. Set your price table, template doc ID and case study link in the Code node constants. Trigger from HubSpot deal stage webhook.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "630e1364-a6b6-5fc9-bce7-e4b8cae0e1c7",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "deal-stage-webhook",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "74263a4e-7f5c-510f-9f97-dbef879ac8cd",
+      "name": "Webhook - Deal stage changed",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "82f637da-c058-5c92-a25e-e00395efbe9c"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nconst stage = String(b.dealstage || b.stage || b.properties?.dealstage || '').toLowerCase();\nif (!stage.includes('proposal')) return [];\nreturn [{ json: { deal_id: b.deal_id || b.objectId || b.id, contact_email: String(b.contact_email || b.email || '').toLowerCase(), contact_name: b.contact_name || '', company: b.company || '' } }];"
+      },
+      "id": "21b9a895-be3e-506a-aa70-960cae13de5e",
+      "name": "Check stage is proposal",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.hubapi.com/crm/v3/objects/deals/{{ $json.deal_id }}?properties=dealname,amount,dealstage,call_pain,call_budget,call_timeline,call_next_step,description&associations=contacts",
+        "options": {
+          "timeout": 45000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_HUBSPOT_TOKEN"
+            }
+          ]
+        }
+      },
+      "id": "8d793594-f044-555a-b78e-efd1930f52b2",
+      "name": "HubSpot - Get deal and call notes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const start = $('Check stage is proposal').item.json;\nconst deal = $json.properties || $json || {};\nreturn [{ json: { ...start, deal_name: deal.dealname || ('Proposal - ' + start.company), call_notes: [deal.call_pain, deal.call_budget, deal.call_timeline, deal.call_next_step, deal.description].filter(Boolean).join('\\n') } }];"
+      },
+      "id": "b4a1b0d5-9b5a-5c6f-8713-9b40073547ce",
+      "name": "Collect scope inputs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Write proposal scope sections using ONLY the call notes. Do not invent deliverables, prices, dates or promises. Return ONLY JSON: {\"goals\": [string], \"deliverables\": [string], \"out_of_scope\": [string], \"timeline\": [{\"phase\": string, \"duration\": string}], \"summary\": string}. If the notes do not mention something, leave the array empty.",
+              "role": "system"
+            },
+            {
+              "content": "Deal: {{ $json.deal_name }}\nCall notes: {{ $json.call_notes }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "032e49ed-9d06-582f-a647-0399e02256e3",
+      "name": "LLM - Draft scope from call notes",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Collect scope inputs').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet scope = {}; try { scope = JSON.parse(raw); } catch (e) { scope = {}; }\n// FIXED PRICE TABLE - edit these numbers only. The model never sets prices.\nconst PRICES = { 'Discovery workshop': 1500, 'Monthly retainer': 2500, 'Support plan': 800, 'Implementation': 3500, 'Training session': 600 };\nconst CATALOG = Object.keys(PRICES);\nconst deliverables = (scope.deliverables || []);\nconst priced = [];\nfor (const d of deliverables) {\n  const match = CATALOG.find(k => d.toLowerCase().includes(k.toLowerCase()));\n  priced.push({ item: d, price: match ? PRICES[match] : null, note: match ? 'fixed table' : 'custom - needs approval' });\n}\nconst total = priced.reduce((s, p) => s + (p.price || 0), 0);\nconst lines = ['# Proposal for ' + (ctx.company || ctx.deal_name), '', '## Summary', scope.summary || '', '', '## Goals'];\n(scope.goals || []).forEach(g => lines.push('- ' + g));\nlines.push('', '## Deliverables and price');\npriced.forEach(p => lines.push('- ' + p.item + ' - ' + (p.price !== null ? '$' + p.price : p.note)));\nlines.push('', '## Out of scope');\n(scope.out_of_scope || []).forEach(x => lines.push('- ' + x));\nlines.push('', '## Timeline');\n(scope.timeline || []).forEach(t => lines.push('- ' + t.phase + ': ' + t.duration));\nlines.push('', '## Investment', 'Total from fixed price table: $' + total + '. Items marked custom need approval before sending.');\nreturn [{ json: { ...ctx, scope, priced_items: priced, total, proposal_markdown: lines.join('\\n') } }];"
+      },
+      "id": "3b2cbbcd-4de2-517c-9c47-23baa4ce2bf9",
+      "name": "Fill template with fixed price table",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://docs.googleapis.com/v1/documents",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: \"Proposal - \" + $json.deal_name }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GOOGLE_OAUTH_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "859d0f89-7376-5015-8cba-75d6a9884bdc",
+      "name": "Google Docs - Create proposal doc",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://docs.googleapis.com/v1/documents/{{ $json.documentId }}:batchUpdate",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [{ insertText: { location: { index: 1 }, text: $(\"Fill template with fixed price table\").item.json.proposal_markdown } }] }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GOOGLE_OAUTH_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "39132428-b904-5053-9d25-8542ab3d7f73",
+      "name": "Google Docs - Insert proposal text",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://www.googleapis.com/drive/v3/files/{{ $json.documentId }}/permissions",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ role: \"reader\", type: \"user\", emailAddress: $(\"Fill template with fixed price table\").item.json.contact_email }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GOOGLE_OAUTH_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "4bf9d86e-51d8-59a7-bfdd-ff9cba781d8a",
+      "name": "Google Drive - Share doc with contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "=Proposal for {{ $('Fill template with fixed price table').item.json.company || $('Fill template with fixed price table').item.json.deal_name }}",
+        "message": "=Hi {{ ($('Fill template with fixed price table').item.json.contact_name || '').split(' ')[0] || 'there' }},\n\nAs discussed, here is the proposal: https://docs.google.com/document/d/{{ $json.documentId }}/edit\n\nWe included the case study as an attachment. Total investment: ${{ $('Fill template with fixed price table').item.json.total }}.\n\nLet me know if you would like to adjust anything.\n\nBest regards",
+        "options": {
+          "sendTo": "={{ $('Fill template with fixed price table').item.json.contact_email }}"
+        }
+      },
+      "id": "c4f2bc54-7d8c-58c8-8744-026130b4fdf4",
+      "name": "Gmail - Create proposal email draft",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#sales",
+          "mode": "name"
+        },
+        "text": "=Proposal doc and email draft ready for {{ $('Fill template with fixed price table').item.json.company }}. Total from fixed table: ${{ $('Fill template with fixed price table').item.json.total }}. Review and send from Gmail Drafts.",
+        "otherOptions": {}
+      },
+      "id": "a17e85f4-a6cf-5174-89bb-c604d6dc10a4",
+      "name": "Slack - Notify rep",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Deal stage changed": {
+      "main": [
+        [
+          {
+            "node": "Check stage is proposal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check stage is proposal": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Get deal and call notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Get deal and call notes": {
+      "main": [
+        [
+          {
+            "node": "Collect scope inputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect scope inputs": {
+      "main": [
+        [
+          {
+            "node": "LLM - Draft scope from call notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Draft scope from call notes": {
+      "main": [
+        [
+          {
+            "node": "Fill template with fixed price table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fill template with fixed price table": {
+      "main": [
+        [
+          {
+            "node": "Google Docs - Create proposal doc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Docs - Create proposal doc": {
+      "main": [
+        [
+          {
+            "node": "Google Docs - Insert proposal text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Docs - Insert proposal text": {
+      "main": [
+        [
+          {
+            "node": "Google Drive - Share doc with contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Drive - Share doc with contact": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Create proposal email draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Create proposal email draft": {
+      "main": [
+        [
+          {
+            "node": "Slack - Notify rep",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Notify rep": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

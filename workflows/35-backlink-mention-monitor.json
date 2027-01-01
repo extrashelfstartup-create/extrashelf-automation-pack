@@ -1,0 +1,428 @@
+{
+  "name": "Backlink and mention monitor",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Backlink and mention monitor\n\nSafety: drafts only, no send node. Each page is contacted once. Every row keeps the mention URL and a link check result.\n\n**Setup:** Connect Gmail, Google Sheets and OpenAI. Add your mention search API key in the HTTP node. Set your brand name and website URL in 'Find unlinked mentions'.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "0e1d7bea-5b19-5abe-92af-28570f59710a",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "id": "d54dca43-73b5-5999-b275-e879d080e692",
+      "name": "Schedule - Daily 7am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.mentionwatch.example/v1/mentions",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "\"YourBrand\""
+            },
+            {
+              "name": "since",
+              "value": "24h"
+            },
+            {
+              "name": "limit",
+              "value": "50"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_MENTION_API_KEY"
+            }
+          ]
+        }
+      },
+      "id": "e214651f-d74e-5597-aa2a-8fda880478c2",
+      "name": "Search new brand mentions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const BRAND = 'YourBrand';\nconst SITE = 'your-site.com';\nconst store = $getWorkflowStaticData('global');\nstore.seen = store.seen || {};\nconst items = $json.mentions || $json.items || [];\nconst fresh = items.filter(m => (m.url || m.link) && !store.seen[m.url || m.link]);\nreturn fresh.map(m => ({ json: { title: m.title || '', url: m.url || m.link, snippet: String(m.snippet || m.text || '').slice(0, 400), source: m.source || 'web', author: m.author || '', linked: Boolean(m.linked || (m.html && m.html.includes(SITE))) } }));"
+      },
+      "id": "40a94b68-85b0-5db9-afb5-41a3e1094e6c",
+      "name": "Find unlinked mentions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "id": "77a3b791-1349-5213-81a3-93c56f7f5c78",
+      "name": "Check mention page for a link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const m = $('Find unlinked mentions').item.json;\nconst html = String($json.data || $json.body || '').toLowerCase();\nconst hasLink = m.linked || html.includes('href=') && html.includes('your-site.com');\nconst store = $getWorkflowStaticData('global');\nstore.seen[m.url] = new Date().toISOString();\nreturn [{ json: { ...m, has_link: hasLink, needs_request: !hasLink } }];"
+      },
+      "id": "cc3502b5-c908-5b59-afe7-d5e4cd821411",
+      "name": "Decide if link is missing",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "806c4a20-b62f-5dee-b535-564ec646aa1a",
+              "leftValue": "={{ $json.needs_request }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "fd9cf4ec-a11c-5b48-9de8-8b7eb6dc1e78",
+      "name": "IF Unlinked mention",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Write a short, friendly email asking the author to add a link to your site in their article that mentions your brand. Be specific about the article title, thank them for the mention, do not demand anything, and offer to help. Under 100 words. Return ONLY JSON: {\"subject\": string, \"body\": string}.",
+              "role": "system"
+            },
+            {
+              "content": "Article title: {{ $json.title }}\nArticle URL: {{ $json.url }}\nSnippet: {{ $json.snippet }}\nAuthor: {{ $json.author }}\nBrand: YourBrand\nWebsite: https://your-site.com",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "9fbab004-1d8f-53b4-bfe9-b7d11cf579ce",
+      "name": "LLM - Draft polite link request",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        760,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const m = $('Decide if link is missing').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nreturn [{ json: { ...m, draft_subject: o.subject || ('Quick note on your article: ' + m.title), draft_body: o.body || ('Hi, thanks for mentioning YourBrand in \"' + m.title + '\". If you like, please add a link to https://your-site.com. Thanks!') } }];"
+      },
+      "id": "ce9d5b48-1161-52f9-95bd-9999ac3d0545",
+      "name": "Prepare link request draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "={{ $json.draft_subject }}",
+        "message": "={{ $json.draft_body }}",
+        "options": {
+          "sendTo": "={{ $json.author_email || '' }}"
+        }
+      },
+      "id": "f204405f-ae86-50a9-b360-ceb203f70fad",
+      "name": "Gmail - Create link request draft",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Mention Log",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Title": "={{ $json.title }}",
+            "URL": "={{ $json.url }}",
+            "Has link": "no",
+            "Draft": "={{ $json.draft_body }}",
+            "Status": "draft only - rep sends",
+            "Date": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "208882a7-96c6-5bed-94f6-6ac9e2311937",
+      "name": "Sheets - Log drafted request",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Mention Log",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Title": "={{ $json.title }}",
+            "URL": "={{ $json.url }}",
+            "Has link": "yes",
+            "Draft": "",
+            "Status": "linked - no action",
+            "Date": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "01c2972c-75f1-57fc-bf3d-6b6aeaef7640",
+      "name": "Sheets - Log linked mention",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        760,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Daily 7am": {
+      "main": [
+        [
+          {
+            "node": "Search new brand mentions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search new brand mentions": {
+      "main": [
+        [
+          {
+            "node": "Find unlinked mentions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find unlinked mentions": {
+      "main": [
+        [
+          {
+            "node": "Check mention page for a link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check mention page for a link": {
+      "main": [
+        [
+          {
+            "node": "Decide if link is missing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide if link is missing": {
+      "main": [
+        [
+          {
+            "node": "IF Unlinked mention",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Unlinked mention": {
+      "main": [
+        [
+          {
+            "node": "LLM - Draft polite link request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets - Log linked mention",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Draft polite link request": {
+      "main": [
+        [
+          {
+            "node": "Prepare link request draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare link request draft": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Create link request draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Create link request draft": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log drafted request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log drafted request": {
+      "main": [
+        []
+      ]
+    },
+    "Sheets - Log linked mention": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

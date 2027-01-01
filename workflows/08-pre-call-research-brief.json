@@ -1,0 +1,382 @@
+{
+  "name": "Pre-call research brief",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Pre-call research brief\n\nSafety: every fact needs a source link. Code removes any bullet that has no citation before the brief is posted.\n\n**Setup:** Connect Calendly/Google Calendar to the webhook, plus HubSpot, Slack, Notion and OpenAI. Add your news and social data API keys to the HTTP nodes.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "ac059027-22dc-5fad-861e-0773981f007d",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "meeting-booked",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "4ae6a636-8382-5366-bd17-879c25ed33dc",
+      "name": "Webhook - Meeting booked",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "164e769b-e950-575c-85f5-6570f8ab21c4"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nconst email = String(b.invitee_email || b.email || b.attendee_email || '').toLowerCase();\nreturn [{ json: { event_id: b.event_id || b.id, name: b.invitee_name || b.name || '', email, company: b.company || '', meeting_time: b.start_time || b.scheduled_at || '', title: b.event_name || b.title || 'Sales call' } }];"
+      },
+      "id": "f02e1824-4d9d-58bc-acb1-26f85680eee1",
+      "name": "Normalise booking",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://news.google.com/rss/search",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.company ? '\"' + $json.company + '\"' : '\"' + $json.email.split('@')[1] + '\"' }} when:30d"
+            },
+            {
+              "name": "hl",
+              "value": "en-US"
+            },
+            {
+              "name": "gl",
+              "value": "US"
+            },
+            {
+              "name": "ceid",
+              "value": "US:en"
+            }
+          ]
+        }
+      },
+      "id": "de8399ef-ce06-5e39-8d68-5bdad171a683",
+      "name": "Fetch company news",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.socialdata.example/v1/person/posts",
+        "options": {
+          "timeout": 45000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "email",
+              "value": "={{ $('Normalise booking').item.json.email }}"
+            },
+            {
+              "name": "limit",
+              "value": "8"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_SOCIAL_DATA_KEY"
+            }
+          ]
+        }
+      },
+      "id": "42da02b7-6456-5504-af7c-e4c94e38779f",
+      "name": "Fetch person posts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/search",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: \"email\", operator: \"EQ\", value: $(\"Normalise booking\").item.json.email }] }], properties: [\"firstname\",\"lastname\",\"company\",\"jobtitle\",\"lifecyclestage\",\"notes_last_updated\",\"hs_lead_status\"], limit: 1 }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_HUBSPOT_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "b3dcff0f-65fe-5764-a808-d363203b1e8e",
+      "name": "HubSpot - Get contact and deals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const booking = $('Normalise booking').item.json;\nconst xml = String($('Fetch company news').item.json.data || $('Fetch company news').item.json.body || '');\nconst news = [];\nconst re = /<item>([\\s\\S]*?)<\\/item>/g; let m;\nwhile ((m = re.exec(xml))) {\n  const t = (m[1].match(/<title><!\\[CDATA\\[(.*?)\\]\\]><\\/title>/) || m[1].match(/<title>(.*?)<\\/title>/) || [])[1] || '';\n  const l = (m[1].match(/<link>(.*?)<\\/link>/) || [])[1] || '';\n  news.push({ title: t, url: l });\n}\nconst posts = $('Fetch person posts').item.json.posts || [];\nconst crm = ($('HubSpot - Get contact and deals').item.json.results || [])[0] || {};\nreturn [{ json: { booking, news: news.slice(0, 8), posts: posts.slice(0, 6).map(p => ({ text: p.text || p.summary, url: p.url })), crm } }];"
+      },
+      "id": "f94f7ac7-e895-5480-b87e-0abc6259d9b6",
+      "name": "Assemble research pack",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are a sales researcher. Using ONLY the supplied data, write a one-page pre-call brief as JSON: {\"snapshot\": string, \"recent_news\": [{\"fact\": string, \"source\": string}], \"person_notes\": [{\"fact\": string, \"source\": string}], \"crm_history\": [{\"fact\": string, \"source\": string}], \"questions\": [string, string, string]}. Each fact MUST include the exact source URL from the supplied data. If a source is missing, do not include the fact. Questions should be specific to the data and open-ended. No invented facts.",
+              "role": "system"
+            },
+            {
+              "content": "Data: {{ JSON.stringify($json) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "e5480a43-87ba-5f08-bed9-e53734e3e311",
+      "name": "LLM - Write one-page brief",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        760,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const pack = $('Assemble research pack').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst known = new Set();\npack.news.forEach(n => n.url && known.add(n.url));\npack.posts.forEach(p => p.url && known.add(p.url));\nknown.add('https://app.hubspot.com/contacts/');\nfunction keep(list) { return (Array.isArray(list) ? list : []).filter(x => x && x.fact && x.source && known.has(x.source)); }\nconst brief = { snapshot: String(o.snapshot || ''), recent_news: keep(o.recent_news), person_notes: keep(o.person_notes), crm_history: keep(o.crm_history), questions: (o.questions || []).slice(0, 3) };\nconst lines = ['# Pre-call brief: ' + (pack.booking.name || pack.booking.email), '', '## Snapshot', brief.snapshot, '', '## Recent news'];\nbrief.recent_news.forEach(x => lines.push('- ' + x.fact + ' (source: ' + x.source + ')'));\nlines.push('', '## Person');\nbrief.person_notes.forEach(x => lines.push('- ' + x.fact + ' (source: ' + x.source + ')'));\nlines.push('', '## CRM history');\nbrief.crm_history.forEach(x => lines.push('- ' + x.fact + ' (source: ' + x.source + ')'));\nlines.push('', '## Three questions to ask');\nbrief.questions.forEach((q, i) => lines.push((i + 1) + '. ' + q));\nreturn [{ json: { ...pack.booking, markdown: lines.join('\\n'), brief } }];"
+      },
+      "id": "6555b8f6-7e86-5309-ab26-2adbe0567809",
+      "name": "Validate citations",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "page",
+        "operation": "create",
+        "databaseId": {
+          "__rl": true,
+          "value": "YOUR_NOTION_DATABASE_ID",
+          "mode": "id"
+        },
+        "title": "=Pre-call brief: {{ $json.name || $json.email }}",
+        "propertiesUi": {},
+        "content": "={{ $json.markdown }}"
+      },
+      "id": "9730c135-0601-5f8d-8de7-567f7feefbbc",
+      "name": "Notion - Save brief",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#sales",
+          "mode": "name"
+        },
+        "text": "=Pre-call brief ready for {{ $json.name }} ({{ $json.company || $json.email }}) at {{ $json.meeting_time }}.\n{{ $json.markdown.slice(0, 1500) }}",
+        "otherOptions": {}
+      },
+      "id": "1725dd03-d26b-596c-aeb1-7233f0d159b1",
+      "name": "Slack - Share brief",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Meeting booked": {
+      "main": [
+        [
+          {
+            "node": "Normalise booking",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise booking": {
+      "main": [
+        [
+          {
+            "node": "Fetch company news",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch company news": {
+      "main": [
+        [
+          {
+            "node": "Fetch person posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch person posts": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Get contact and deals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Get contact and deals": {
+      "main": [
+        [
+          {
+            "node": "Assemble research pack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble research pack": {
+      "main": [
+        [
+          {
+            "node": "LLM - Write one-page brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Write one-page brief": {
+      "main": [
+        [
+          {
+            "node": "Validate citations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate citations": {
+      "main": [
+        [
+          {
+            "node": "Notion - Save brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion - Save brief": {
+      "main": [
+        [
+          {
+            "node": "Slack - Share brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Share brief": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

@@ -1,0 +1,392 @@
+{
+  "name": "Inbox triage and labels",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Inbox triage and labels\n\nSafety: nothing is deleted or sent. Noise is archived only (Inbox label removed). Every decision is logged.\n\n**Setup:** Connect Gmail, Slack, Google Sheets and OpenAI. Create Gmail labels and paste their IDs in the Code node label map. Set the Slack channel.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "ea53f521-b49c-524e-841b-e9c459036d34",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "filters": {
+          "labelIds": [
+            "INBOX"
+          ],
+          "q": "is:unread -category:promotions -category:social"
+        },
+        "simple": false
+      },
+      "id": "e786fe55-75db-5f5e-ae18-9b910739556a",
+      "name": "Gmail - New inbox mail",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const e = $json;\nreturn [{ json: { message_id: e.id, thread_id: e.threadId, from: String(e.from?.value?.[0]?.address || e.From || '').toLowerCase(), from_name: e.from?.value?.[0]?.name || '', subject: e.subject || '', body: String(e.text || e.textPlain || e.snippet || '').replace(/\\s+/g, ' ').trim().slice(0, 3000), has_attachment: Boolean(e.hasAttachment || e.attachments?.length), received_at: new Date().toISOString() } }];"
+      },
+      "id": "788f07b5-92e4-5599-9d12-48aa06d65fdb",
+      "name": "Normalise email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You triage a small business inbox. Classify the email into exactly one category: client (existing customer), lead (new sales enquiry), invoice (bill, receipt or payment), vendor (supplier or service provider), noise (newsletters, marketing, automated notifications, spam). Set urgent=true only if a real person needs a reply today. Return ONLY JSON: {\"category\": string, \"urgent\": boolean, \"one_line\": string, \"reason\": string}.",
+              "role": "system"
+            },
+            {
+              "content": "From: {{ $json.from_name }} <{{ $json.from }}>\nSubject: {{ $json.subject }}\nBody: {{ $json.body }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "eb0cca3a-48c3-5cfb-8821-cd262c362f68",
+      "name": "LLM - Classify email",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const mail = $('Normalise email').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst allowed = ['client', 'lead', 'invoice', 'vendor', 'noise'];\nconst category = allowed.includes(o.category) ? o.category : 'noise';\nconst LABELS = { client: 'Label_CLIENT_ID', lead: 'Label_LEAD_ID', invoice: 'Label_INVOICE_ID', vendor: 'Label_VENDOR_ID', noise: 'Label_NOISE_ID' };\nreturn [{ json: { ...mail, category, urgent: Boolean(o.urgent), one_line: o.one_line || '', label_id: LABELS[category], is_noise: category === 'noise' } }];"
+      },
+      "id": "62f0f9b0-dbb0-5f5c-a8d2-6f52c24d98b9",
+      "name": "Map category to label and flags",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "addLabels",
+        "messageId": "={{ $json.message_id }}",
+        "labelIds": "={{ [$json.label_id] }}"
+      },
+      "id": "5327f3cb-78da-5fae-b116-c8f742e0916a",
+      "name": "Gmail - Apply label",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "7022e8af-b4e9-51e2-8042-09850de2cbde",
+              "leftValue": "={{ $json.is_noise }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "61ca1b9f-869e-5ca6-a951-7c335bcc622e",
+      "name": "IF Noise",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "removeLabels",
+        "messageId": "={{ $json.message_id }}",
+        "labelIds": [
+          "INBOX"
+        ]
+      },
+      "id": "bd174a3b-fd20-5f54-83c9-ba88e180ce32",
+      "name": "Gmail - Archive noise",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "328ead89-f856-5d40-85b9-75d94f9ec41f",
+              "leftValue": "={{ $json.urgent }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6b45781e-f807-5412-baba-2748a6b23058",
+      "name": "IF Urgent",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#inbox-urgent",
+          "mode": "name"
+        },
+        "text": "=:inbox_tray: Urgent {{ $json.category }} email from {{ $json.from_name || $json.from }}: {{ $json.subject }}\n{{ $json.one_line }}",
+        "otherOptions": {}
+      },
+      "id": "e00a2572-523e-5cf9-a44a-0770557c4d28",
+      "name": "Slack - Push urgent item",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Triage Log",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Message ID": "={{ $json.message_id }}",
+            "From": "={{ $json.from }}",
+            "Subject": "={{ $json.subject }}",
+            "Category": "={{ $json.category }}",
+            "Urgent": "={{ $json.urgent }}",
+            "Summary": "={{ $json.one_line }}",
+            "Date": "={{ $json.received_at }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "79cafc55-e8da-5f13-8a30-16eed05a8858",
+      "name": "Sheets - Log decision",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Gmail - New inbox mail": {
+      "main": [
+        [
+          {
+            "node": "Normalise email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise email": {
+      "main": [
+        [
+          {
+            "node": "LLM - Classify email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Classify email": {
+      "main": [
+        [
+          {
+            "node": "Map category to label and flags",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map category to label and flags": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Apply label",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Apply label": {
+      "main": [
+        [
+          {
+            "node": "IF Noise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Noise": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Archive noise",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF Urgent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Archive noise": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Urgent": {
+      "main": [
+        [
+          {
+            "node": "Slack - Push urgent item",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets - Log decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Push urgent item": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log decision": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

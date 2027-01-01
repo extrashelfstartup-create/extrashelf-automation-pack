@@ -1,0 +1,209 @@
+{
+  "name": "Meeting notes to tasks",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Meeting notes to tasks\n\nSafety: unassigned actions are flagged, not guessed. No owner or date is created unless it was stated in the transcript.\n\n**Setup:** Connect Notion, Slack and OpenAI. Send {title, date, transcript, attendees} to the webhook. Set your Notion tasks database ID.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "776f01a9-ea86-5eb8-855c-c08855ccdc50",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "transcript",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "3a339c15-2222-5add-a490-c9742cc6fe5e",
+      "name": "Webhook - Meeting transcript",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "a293c76c-9d29-5a2f-bf98-7f85cb5b1b1e"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || $json;\nreturn [{ json: { title: b.title || 'Meeting', date: b.date || new Date().toISOString().slice(0,10), attendees: b.attendees || [], transcript: String(b.transcript || b.text || '').slice(0, 12000) } }];"
+      },
+      "id": "4dc0d052-847e-5d0f-9008-a5d95c72385e",
+      "name": "Normalise transcript",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Read the meeting transcript and extract only real action items that someone agreed to do. For each return description, owner (exact name from the transcript or null if not clearly stated), due_date (ISO date if stated, else null), and source_quote (the exact sentence). Never guess an owner or date. Return ONLY JSON: {\"summary\": string, \"actions\": [{\"description\": string, \"owner\": string or null, \"due_date\": string or null, \"source_quote\": string}]}.",
+              "role": "system"
+            },
+            {
+              "content": "Meeting: {{ $json.title }} on {{ $json.date }}\nAttendees: {{ $json.attendees.join(', ') }}\nTranscript: {{ $json.transcript }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "cc0662b1-5dc8-5bc4-8198-f2c1a0f0ca1a",
+      "name": "LLM - Extract action items",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const m = $('Normalise transcript').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst names = (m.attendees || []).map(a => String(a).toLowerCase());\nconst actions = (o.actions || []).filter(a => a.description).map(a => {\n  let owner = a.owner ? String(a.owner) : null;\n  if (owner && names.length && !names.some(n => n.includes(owner.toLowerCase()) || owner.toLowerCase().includes(n.split(' ')[0]))) owner = null;\n  return { description: a.description, owner, due_date: a.due_date || null, source_quote: a.source_quote || '', unassigned: !owner };\n});\nreturn [{ json: { ...m, summary: o.summary || '', actions, unassigned: actions.filter(a => a.unassigned), assigned: actions.filter(a => !a.unassigned) } }];"
+      },
+      "id": "d57be323-322b-55e8-8fbb-828bd7153c57",
+      "name": "Flag unassigned actions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "page",
+        "operation": "create",
+        "databaseId": {
+          "__rl": true,
+          "value": "YOUR_NOTION_DATABASE_ID",
+          "mode": "id"
+        },
+        "title": "=Tasks from {{ $json.title }} ({{ $json.date }})",
+        "propertiesUi": {},
+        "content": "={{ ['Summary: ' + $json.summary, '', 'Assigned actions:', ...$json.assigned.map(a => '- ' + a.description + ' - owner: ' + a.owner + (a.due_date ? ' - due ' + a.due_date : '')), '', 'Unassigned actions (flagged, not guessed):', ...$json.unassigned.map(a => '- ' + a.description + ' - NEEDS OWNER' + (a.due_date ? ' - suggested date ' + a.due_date : ''))].join('\\n') }}"
+      },
+      "id": "10b25c02-bbe8-5362-8910-4e66df2abd17",
+      "name": "Notion - Create task from summary",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#team",
+          "mode": "name"
+        },
+        "text": "=Meeting notes: {{ $json.title }} ({{ $json.date }}). Summary: {{ $json.summary }}\\nAssigned: {{ $json.assigned.map(a => a.description + ' -> ' + a.owner).join('; ') || 'none' }}\\nFlagged, needs an owner: {{ $json.unassigned.map(a => a.description).join('; ') || 'none' }}",
+        "otherOptions": {}
+      },
+      "id": "24eb0ae9-a334-5589-bcfe-fe7dbba24569",
+      "name": "Slack - Post meeting summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Meeting transcript": {
+      "main": [
+        [
+          {
+            "node": "Normalise transcript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise transcript": {
+      "main": [
+        [
+          {
+            "node": "LLM - Extract action items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Extract action items": {
+      "main": [
+        [
+          {
+            "node": "Flag unassigned actions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flag unassigned actions": {
+      "main": [
+        [
+          {
+            "node": "Notion - Create task from summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion - Create task from summary": {
+      "main": [
+        [
+          {
+            "node": "Slack - Post meeting summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Post meeting summary": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

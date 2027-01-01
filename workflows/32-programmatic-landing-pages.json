@@ -1,0 +1,369 @@
+{
+  "name": "Programmatic landing pages",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Programmatic landing pages\n\nSafety: rows with fewer than 3 real data fields are blocked (no thin pages). All pages are created as CMS drafts.\n\n**Setup:** Prepare a Google Sheet with columns: city, service, integration, local_stat, local_note, local_case_study, status, draft_url. Connect OpenAI, Google Sheets and Notion. Add your CMS API URL and token in the HTTP node.",
+        "height": 420,
+        "width": 460
+      },
+      "id": "bbab96a3-e473-5f48-b927-985fb2f5f285",
+      "name": "Setup & Safety Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "id": "65f72f12-d44e-547d-b514-6963a846f39f",
+      "name": "Schedule - Daily 7am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_PAGE_IDEAS_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Page Ideas",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "c5e24b38-7532-505b-acce-399599e83f80",
+      "name": "Sheets - Read page ideas",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(i => i.json).filter(r => String(r.status || '').toLowerCase() === 'new' || !r.status);\nconst out = [];\nfor (const r of rows) {\n  const dataFields = ['local_stat', 'local_note', 'local_case_study', 'city', 'service', 'integration'].filter(k => String(r[k] || '').trim().length > 2);\n  const uniqueReal = ['local_stat', 'local_note', 'local_case_study'].filter(k => String(r[k] || '').trim().length > 15);\n  const ok = dataFields.length >= 4 && uniqueReal.length >= 2;\n  out.push({ json: { ...r, valid: ok, data_fields_count: dataFields.length, real_data_count: uniqueReal.length, missing: ok ? [] : ['needs 2+ local data fields (stat, note or case study)'] } });\n}\nreturn out;"
+      },
+      "id": "730ae20a-ad8c-558d-b821-22010d036cef",
+      "name": "Validate real data per row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "36960349-68f2-5dd7-9934-7ac746b82bc7",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "30e14fa7-a384-58bc-8fa2-c32ca09a4164",
+      "name": "IF Enough real data",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Write a landing page for this city, service and integration using ONLY the supplied real data. Do not invent statistics, testimonials, prices or facts. Structure: headline, subheadline, 3 benefit sections, local proof section using the real data, FAQ with 3 questions, call to action. Return ONLY JSON: {\"title\": string, \"meta_description\": string, \"slug\": string, \"sections\": [{\"heading\": string, \"body\": string}]}. Keep slug lowercase with hyphens.",
+              "role": "system"
+            },
+            {
+              "content": "City: {{ $json.city }}\nService: {{ $json.service }}\nIntegration: {{ $json.integration }}\nLocal stat: {{ $json.local_stat }}\nLocal note: {{ $json.local_note }}\nLocal case study: {{ $json.local_case_study }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "29ee5d3c-e82d-51ea-bd6b-51f1fe03ab4e",
+      "name": "LLM - Write landing page",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        0,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $('Validate real data per row').item.json;\nconst raw = String($json.message?.content || '').replace(/```json|```/g, '').trim();\nlet o = {}; try { o = JSON.parse(raw); } catch (e) { o = {}; }\nconst body = (o.sections || []).map(s => '## ' + s.heading + '\\n' + s.body).join('\\n\\n');\nconst slug = String(o.slug || (row.city + '-' + row.service + '-' + row.integration).toLowerCase().replace(/[^a-z0-9]+/g, '-')).slice(0, 70);\nreturn [{ json: { ...row, title: o.title || (row.service + ' in ' + row.city), meta_description: o.meta_description || '', slug, body, cms_status: 'draft' } }];"
+      },
+      "id": "38a45f51-739e-56f0-9c63-874cd4f8613d",
+      "name": "Build CMS draft payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-cms.example/wp-json/wp/v2/pages",
+        "options": {
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: $json.title, slug: $json.slug, content: $json.body, excerpt: $json.meta_description, status: \"draft\" }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_CMS_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "9530f75c-b85b-50f8-a534-a2e02cd267f8",
+      "name": "CMS - Create draft page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Published Drafts",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "City": "={{ $json.city }}",
+            "Service": "={{ $json.service }}",
+            "Integration": "={{ $json.integration }}",
+            "Title": "={{ $json.title }}",
+            "Slug": "={{ $json.slug }}",
+            "Draft URL": "={{ $json.link || ('draft id ' + $json.id) }}",
+            "Status": "draft"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "9b868d24-937b-51e5-b51d-336ecfb97a0b",
+      "name": "Sheets - Log draft URL",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Blocked Pages",
+          "mode": "name"
+        },
+        "options": {},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "City": "={{ $json.city }}",
+            "Service": "={{ $json.service }}",
+            "Integration": "={{ $json.integration }}",
+            "Missing": "={{ $json.missing.join('; ') }}",
+            "Real data fields": "={{ $json.real_data_count }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        }
+      },
+      "id": "c2ffd3a9-16e1-5fbf-89c4-6f93f5d0bee0",
+      "name": "Sheets - Mark thin page blocked",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        0,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule - Daily 7am": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Read page ideas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Read page ideas": {
+      "main": [
+        [
+          {
+            "node": "Validate real data per row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate real data per row": {
+      "main": [
+        [
+          {
+            "node": "IF Enough real data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Enough real data": {
+      "main": [
+        [
+          {
+            "node": "LLM - Write landing page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets - Mark thin page blocked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Write landing page": {
+      "main": [
+        [
+          {
+            "node": "Build CMS draft payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build CMS draft payload": {
+      "main": [
+        [
+          {
+            "node": "CMS - Create draft page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CMS - Create draft page": {
+      "main": [
+        [
+          {
+            "node": "Sheets - Log draft URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets - Log draft URL": {
+      "main": [
+        []
+      ]
+    },
+    "Sheets - Mark thin page blocked": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}
